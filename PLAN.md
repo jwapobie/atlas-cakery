@@ -73,7 +73,7 @@ at any of them.
 - Exit: two presets (e.g. "mesa" and "alpine") look materially different; erosion params read
   from the material map, not from a single global.
 
-### CP4 — cross-compile + Godot addon skeleton `[ ]`  ← next
+### CP4 — cross-compile + Godot addon skeleton `[ ]` (on hold: jwap wants the tooling solid first)
 - WGSL → SPIR-V for Godot via `naga` (D1).
 - `addons/terraforge/`: Godot 4.7 C# addon that loads the SPIR-V, creates the same uniform sets,
   dispatches the same kernels, and writes the same cache file format.
@@ -112,6 +112,7 @@ at any of them.
 - **D5 (was O5) — repo.** Its own git repo at `terraforge/` (`main`, local only). jwap will provide
   the remote to push to. Branch/PR rules TBD when the remote exists.
 
+- **D7 — Godot addon on hold** until the web tooling is solid (jwap, 2026-12-03).
 - **D6 — continent/tilt base mask: later** (jwap, 2026-12-03). Big filled bowls reading as wetland is
   accepted for now.
 

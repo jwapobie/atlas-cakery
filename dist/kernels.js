@@ -13,7 +13,7 @@ export const kernelSource = {
 };
 export const manifest = {
 	"version": 1,
-	"generatedAt": "2026-12-03T18:52:03.643Z",
+	"generatedAt": "2026-12-03T18:56:55.961Z",
 	"kernels": {
 		"base_height": {
 			"entry": "main",

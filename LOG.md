@@ -208,3 +208,12 @@ material % in stats. Test covers material coverage, presets, wind determinism, w
 - Budget headroom on the M4 is now ~0.8 s.
 
 **Next** — CP4: Godot addon skeleton + parity test.
+
+---
+
+## 2026-12-03 15:0x EST — demo published; Godot on hold
+
+- jwap: hold CP4 (Godot) until the tooling is solid.
+- `tools/publish.sh` → `filesrv/terraforge/` (web/ + dist/ layout, root index redirects to web/).
+  Live at https://files.jwapobie.nya.je/terraforge/ — verified in headless Chrome against the live
+  URL: boots, 512² alpine bake, no console errors.

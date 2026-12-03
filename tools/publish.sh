@@ -1,0 +1,14 @@
+#!/bin/sh
+# Publish the web demo to the workspace fileserver (https://files.jwapobie.nya.je/terraforge/).
+# Copies only what the page loads, keeping the web/ + dist/ layout so relative imports work.
+set -e
+cd "$(dirname "$0")/.."
+DEST="${1:-../filesrv/terraforge}"
+node tools/build-shaders.mjs >/dev/null
+mkdir -p "$DEST/web" "$DEST/dist"
+cp web/index.html web/bake.js "$DEST/web/"
+cp dist/kernels.js "$DEST/dist/"
+cat > "$DEST/index.html" <<'HTML'
+<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=web/"><a href="web/">Terraforge demo</a>
+HTML
+echo "published to $DEST"

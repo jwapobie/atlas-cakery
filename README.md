@@ -17,6 +17,11 @@ web/            three.js WebGPU demo + playwright test
 addons/         Godot 4.7 addon (CP4+, not written yet)
 ```
 
+## Live demo
+
+<https://files.jwapobie.nya.je/terraforge/> — republish with `tools/publish.sh` (copies
+`web/index.html`, `web/bake.js`, `dist/kernels.js` into the workspace `filesrv/terraforge/`).
+
 ## Run the demo
 
 ```
