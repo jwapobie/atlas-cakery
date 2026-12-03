@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Terraforge — baked terrain</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #ui {
+    position: fixed; top: 12px; left: 12px; width: 260px; padding: 12px 14px;
+    background: rgba(16,19,24,.82); border: 1px solid rgba(255,255,255,.09); border-radius: 10px;
+    font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #cfd6e0;
+    backdrop-filter: blur(8px); user-select: none;
+  }
+  #ui h1 { margin: 0 0 8px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #8fa0b6; font-weight: 600; }
+  .row { display: flex; align-items: center; gap: 8px; margin: 5px 0; }
+  .row label { flex: 0 0 88px; color: #93a2b6; }
+  .row input[type=range] { flex: 1; min-width: 0; accent-color: #6aa9ff; }
+  .row .val { flex: 0 0 46px; text-align: right; color: #e7edf5; font-variant-numeric: tabular-nums; }
+  select, button {
+    font: inherit; color: #e7edf5; background: #1b2028; border: 1px solid rgba(255,255,255,.12);
+    border-radius: 6px; padding: 4px 8px;
+  }
+  button { width: 100%; margin-top: 8px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  #stats { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.08); color: #8b9aad; white-space: pre-wrap; }
+  #err { position: fixed; inset: 0; display: none; place-items: center; color: #ff9d9d; font: 14px/1.6 ui-monospace, monospace; text-align: center; padding: 40px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="ui">
+  <h1>Terraforge · bake</h1>
+  <div class="row"><label>size</label>
+    <select id="size">
+      <option value="256">256² (512 m)</option>
+      <option value="512" selected>512² (1 km)</option>
+      <option value="1024">1024² (2 km)</option>
+      <option value="2048">2048² (4 km)</option>
+      <option value="4000">4000² (8 km)</option>
+    </select></div>
+  <div class="row"><label>seed</label><input id="seed" type="range" min="1" max="9999" value="1337"><span class="val" id="seedv">1337</span></div>
+  <div class="row"><label>amplitude</label><input id="amp" type="range" min="20" max="2000" step="10" value="900"><span class="val" id="ampv">900</span></div>
+  <div class="row"><label>frequency</label><input id="freq" type="range" min="0.5" max="8" step="0.1" value="2.4"><span class="val" id="freqv">2.4</span></div>
+  <div class="row"><label>ridge</label><input id="ridge" type="range" min="0" max="1" step="0.01" value="0.55"><span class="val" id="ridgev">0.55</span></div>
+  <div class="row"><label>warp</label><input id="warp" type="range" min="0" max="1.2" step="0.02" value="0.35"><span class="val" id="warpv">0.35</span></div>
+  <div class="row"><label>octaves</label><input id="oct" type="range" min="1" max="10" step="1" value="6"><span class="val" id="octv">6</span></div>
+  <button id="go">Rebake</button>
+  <div id="stats">booting…</div>
+</div>
+<div id="err"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+    "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+    "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { Fn, uv, positionLocal, vec3, ivec2, vec2, float, texture, uniform, normalize, clamp, round } from 'three/tsl';
+import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/controls/OrbitControls.js';
+import { kernelSource, manifest } from '../dist/kernels.js';
+
+const $ = (id) => document.getElementById(id);
+const statsEl = $('stats');
+const log = (s) => { statsEl.textContent = s; };
+
+// ---------------------------------------------------------------- config
+
+const WORLD_SIZE = 8000;          // metres. The whole field, per the brief.
+const TEXEL_METERS = 2;           // baked stage density
+const PREVIEW_SEG_MAX = 1024;     // mesh resolution cap, independent of bake resolution
+
+const cfg = {
+  size: 512,
+  seed: 1337,
+  octaves: 6,
+  amplitude: 900,
+  frequency: 2.4,
+  ridgeMix: 0.55,
+  warp: 0.35,
+  seaLevel: 0.42,
+  worldSize: WORLD_SIZE,
+};
+
+// ---------------------------------------------------------------- GPU helpers
+
+let device = null;
+const pipelineCache = new Map();
+
+function compile(kernelName) {
+  const k = manifest.kernels[kernelName];
+  if (pipelineCache.has(kernelName)) return pipelineCache.get(kernelName);
+  const module = device.createShaderModule({ code: kernelSource[kernelName], label: kernelName });
+  const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: k.entry } });
+  const entry = { k, module, pipeline, layout: pipeline.getBindGroupLayout(0) };
+  pipelineCache.set(kernelName, entry);
+  return entry;
+}
+
+// Param writing driven by the manifest offsets — never a hardcoded struct.
+function makeParams(kernelName, values) {
+  const k = manifest.kernels[kernelName];
+  const buf = new ArrayBuffer(k.paramsBytes);
+  const dv = new DataView(buf);
+  for (const p of k.params) {
+    const v = values[p.name];
+    if (v === undefined) throw new Error(`${kernelName}: no value for param ${p.name}`);
+    if (p.type === 'f32') dv.setFloat32(p.offset, v, true);
+    else if (p.type === 'u32') dv.setUint32(p.offset, v >>> 0, true);
+    else if (p.type === 'i32') dv.setInt32(p.offset, v | 0, true);
+    else throw new Error(`${kernelName}: unsupported param type ${p.type}`);
+  }
+  return buf;
+}
+
+function hashFloat32(arr) {
+  // FNV-1a over the raw bits; good enough to prove two bakes agree.
+  const u = new Uint32Array(arr.buffer, arr.byteOffset, arr.length);
+  let h = 0x811c9dc5 >>> 0;
+  for (let i = 0; i < u.length; i++) {
+    h ^= u[i];
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+async function bakeBase(c) {
+  const N = c.size;
+  const { k, pipeline, layout } = compile('base_height');
+
+  const tex = device.createTexture({
+    label: 'base_height',
+    size: [N, N],
+    format: 'r32float',
+    usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+  });
+
+  const paramsBuf = device.createBuffer({
+    size: Math.max(16, k.paramsBytes),
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  device.queue.writeBuffer(paramsBuf, 0, makeParams('base_height', {
+    size: N,
+    seed: c.seed,
+    octaves: c.octaves,
+    flags: 0,
+    world_size: c.worldSize,
+    amplitude: c.amplitude,
+    frequency: c.frequency,
+    lacunarity: 2.03,
+    gain: 0.5,
+    ridge_mix: c.ridgeMix,
+    warp_strength: c.warp,
+    sea_level: c.seaLevel,
+  }));
+
+  const bindGroup = device.createBindGroup({
+    layout,
+    entries: [
+      { binding: 0, resource: { buffer: paramsBuf } },
+      { binding: 1, resource: tex.createView() },
+    ],
+  });
+
+  const [wx, wy] = k.workgroup;
+  const encoder = device.createCommandEncoder();
+  const pass = encoder.beginComputePass();
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, bindGroup);
+  pass.dispatchWorkgroups(Math.ceil(N / wx), Math.ceil(N / wy), 1);
+  pass.end();
+
+  // Read back to CPU. Deliberately dumb: the display path stays backend-safe, and the same
+  // readback is what a cache write would do later.
+  const paddedRow = Math.ceil((N * 4) / 256) * 256;
+  const readBuf = device.createBuffer({
+    size: paddedRow * N,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  encoder.copyTextureToBuffer(
+    { texture: tex },
+    { buffer: readBuf, bytesPerRow: paddedRow, rowsPerImage: N },
+    { width: N, height: N, depthOrArrayLayers: 1 },
+  );
+  device.queue.submit([encoder.finish()]);
+
+  await readBuf.mapAsync(GPUMapMode.READ);
+  const src = new Float32Array(readBuf.getMappedRange());
+  const stride = paddedRow / 4;
+  const heights = new Float32Array(N * N);
+  for (let y = 0; y < N; y++) heights.set(src.subarray(y * stride, y * stride + N), y * N);
+  readBuf.unmap();
+  readBuf.destroy();
+  paramsBuf.destroy();
+
+  let min = Infinity, max = -Infinity, sum = 0, bad = 0;
+  for (let i = 0; i < heights.length; i++) {
+    const v = heights[i];
+    if (!Number.isFinite(v)) { bad++; continue; }
+    if (v < min) min = v;
+    if (v > max) max = v;
+    sum += v;
+  }
+
+  return { tex, heights, stats: { min, max, mean: sum / heights.length, bad, hash: hashFloat32(heights) } };
+}
+
+// ---------------------------------------------------------------- three scene
+
+const canvas = $('c');
+let renderer, scene, camera, controls, mesh, controlsReady = false;
+
+async function initThree() {
+  renderer = new THREE.WebGPURenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(innerWidth, innerHeight);
+  await renderer.init();
+
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0e1420);
+
+  camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 2, 90000);
+
+  const hemi = new THREE.HemisphereLight(0xbcd6ff, 0x2c2418, 1.6);
+  scene.add(hemi);
+  const sun = new THREE.DirectionalLight(0xfff0d8, 3.0);
+  sun.position.set(-0.55, 0.72, 0.42).multiplyScalar(6000);
+  scene.add(sun);
+
+  controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.maxPolarAngle = Math.PI * 0.495;
+  controls.minDistance = 120;
+  controls.maxDistance = 30000;
+
+  addEventListener('resize', () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  });
+
+  renderer.setAnimationLoop(() => {
+    controls.update();
+    renderer.render(scene, camera);
+  });
+}
+
+function buildTerrain(heights, N) {
+  const seg = Math.min(N - 1, PREVIEW_SEG_MAX);
+  const geometry = new THREE.PlaneGeometry(cfg.worldSize, cfg.worldSize, seg, seg);
+  geometry.rotateX(-Math.PI / 2);
+
+  const dataTex = new THREE.DataTexture(heights, N, N, THREE.RedFormat, THREE.FloatType);
+  dataTex.minFilter = THREE.NearestFilter;
+  dataTex.magFilter = THREE.NearestFilter;
+  dataTex.needsUpdate = true;
+
+  const uSize = uniform(float(N));
+  const uTexelWorld = uniform(float(cfg.worldSize / (N - 1)));
+  const uHeightScale = uniform(float(1));
+
+  const src = texture(dataTex);
+  const texel = () => {
+    const c = round(uv().mul(uSize.sub(1.0)));
+    return ivec2(clamp(c, vec2(0.0), vec2(uSize.sub(1.0))));
+  };
+  const hAt = (i) => src.load(i).r.mul(uHeightScale);
+
+  const material = new THREE.MeshStandardNodeMaterial({
+    color: new THREE.Color(0x8d8879),
+    roughness: 0.93,
+    metalness: 0.0,
+  });
+
+  material.positionNode = Fn(() => {
+    const p = positionLocal.toVar();
+    p.y.addAssign(hAt(texel()));
+    return p;
+  })();
+
+  material.normalNode = Fn(() => {
+    const c = texel();
+    const dx = hAt(c.add(ivec2(1, 0))).sub(hAt(c.sub(ivec2(1, 0)))).div(uTexelWorld.mul(2.0));
+    const dz = hAt(c.add(ivec2(0, 1))).sub(hAt(c.sub(ivec2(0, 1)))).div(uTexelWorld.mul(2.0));
+    return normalize(vec3(dx.negate(), float(1.0), dz.negate()));
+  })();
+
+  const m = new THREE.Mesh(geometry, material);
+  m.frustumCulled = false;
+  return m;
+}
+
+let firstFrame = true;
+function present(heights, N) {
+  const old = mesh;
+  mesh = buildTerrain(heights, N);
+  scene.add(mesh);
+  if (old) { scene.remove(old); old.geometry.dispose(); old.material.dispose(); }
+
+  if (firstFrame) {
+    firstFrame = false;
+    const span = cfg.worldSize;
+    camera.position.set(-span * 0.62, span * 0.52, span * 0.82);
+    controls.target.set(0, cfg.amplitude * 0.1, 0);
+    controls.update();
+  }
+}
+
+// ---------------------------------------------------------------- run
+
+function readUI() {
+  cfg.size = Number($('size').value);
+  cfg.seed = Number($('seed').value);
+  cfg.amplitude = Number($('amp').value);
+  cfg.frequency = Number($('freq').value);
+  cfg.ridgeMix = Number($('ridge').value);
+  cfg.warp = Number($('warp').value);
+  cfg.octaves = Number($('oct').value);
+}
+
+for (const [id, v] of [['seed', 'seed'], ['amp', 'amp'], ['freq', 'freq'], ['ridge', 'ridge'], ['warp', 'warp'], ['oct', 'oct']]) {
+  $(id).addEventListener('input', () => { $(id + 'v').textContent = $(id).value; });
+}
+
+let busy = false;
+async function regenerate(overrides = {}) {
+  if (busy) return;
+  busy = true;
+  $('go').disabled = true;
+  readUI();
+  Object.assign(cfg, overrides);
+  const t0 = performance.now();
+  log(`baking ${cfg.size}² …`);
+  try {
+    const { tex, heights, stats } = await bakeBase(cfg);
+    const ms = performance.now() - t0;
+    present(heights, cfg.size);
+    const mx = stats.max.toFixed(1), mn = stats.min.toFixed(1), mean = stats.mean.toFixed(1);
+    log(`${cfg.size}² baked in ${ms.toFixed(0)} ms\nseed ${cfg.seed}  hash ${stats.hash}\nheight ${mn} … ${mx} m (mean ${mean})\nworld ${cfg.worldSize} m @ ${(cfg.worldSize / cfg.size).toFixed(2)} m/texel`);
+    window.__tf.stats = { ...stats, ms, size: cfg.size, seed: cfg.seed };
+    window.__tf.bakeMs = ms;
+    tex.destroy();
+  } catch (e) {
+    log('bake failed: ' + e.message);
+    console.error(e);
+    window.__tf.error = String(e);
+  } finally {
+    busy = false;
+    $('go').disabled = false;
+  }
+}
+$('go').addEventListener('click', () => regenerate());
+
+async function boot() {
+  if (!navigator.gpu) throw new Error('This browser has no WebGPU.');
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('No WebGPU adapter.');
+  const info = adapter.info ?? {};
+  await initThree();
+  device = renderer.backend.device;
+  if (!device) throw new Error('three did not expose a GPUDevice');
+  const l = device.limits;
+
+  window.__tf = {
+    ready: true,
+    cfg,
+    stats: null,
+    bakeMs: null,
+    error: null,
+    regenerate,
+    adapter: {
+      vendor: info.vendor ?? '?',
+      architecture: info.architecture ?? '?',
+      description: info.description ?? '?',
+      maxTextureDimension2D: l.maxTextureDimension2D,
+      maxStorageTexturesPerShaderStage: l.maxStorageTexturesPerShaderStage,
+      maxStorageBuffersPerShaderStage: l.maxStorageBuffersPerShaderStage,
+      maxComputeInvocationsPerWorkgroup: l.maxComputeInvocationsPerWorkgroup,
+    },
+  };
+
+  // URL params for tests: ?size=256&seed=7
+  const q = new URLSearchParams(location.search);
+  if (q.has('size')) $('size').value = q.get('size');
+  if (q.has('seed')) { $('seed').value = q.get('seed'); $('seedv').textContent = q.get('seed'); }
+  if (q.has('amp')) { $('amp').value = q.get('amp'); $('ampv').textContent = q.get('amp'); }
+
+  await regenerate();
+  document.title = 'Terraforge · ready';
+}
+
+boot().catch((e) => {
+  console.error(e);
+  const el = $('err');
+  el.style.display = 'grid';
+  el.textContent = 'Terraforge needs WebGPU.\n' + e.message;
+  log('error: ' + e.message);
+  window.__tf = { ready: false, error: String(e) };
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "note": "Bindings and params for every kernel. tools/build-shaders.mjs resolves param byte offsets into dist/manifest.json; hosts read offsets from there, never hardcode.",
+  "kernels": [
+    {
+      "name": "base_height",
+      "file": "shaders/base_height.wgsl",
+      "entry": "main",
+      "workgroup": [8, 8, 1],
+      "dispatch": { "mode": "grid", "size_param": "size" },
+      "bindings": [
+        { "binding": 0, "kind": "uniform", "name": "P", "struct": "BaseHeightParams" },
+        { "binding": 1, "kind": "storage_texture", "name": "height_out", "format": "r32float", "access": "write", "dimension": "2d" }
+      ],
+      "params": [
+        { "name": "size", "type": "u32" },
+        { "name": "seed", "type": "u32" },
+        { "name": "octaves", "type": "u32" },
+        { "name": "flags", "type": "u32" },
+        { "name": "world_size", "type": "f32" },
+        { "name": "amplitude", "type": "f32" },
+        { "name": "frequency", "type": "f32" },
+        { "name": "lacunarity", "type": "f32" },
+        { "name": "gain", "type": "f32" },
+        { "name": "ridge_mix", "type": "f32" },
+        { "name": "warp_strength", "type": "f32" },
+        { "name": "sea_level", "type": "f32" }
+      ]
+    }
+  ]
+}

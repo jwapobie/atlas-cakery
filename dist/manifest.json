@@ -1,0 +1,122 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-03T17:54:53.282Z",
+  "kernels": {
+    "base_height": {
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "BaseHeightParams"
+        },
+        {
+          "binding": 1,
+          "kind": "storage_texture",
+          "name": "height_out",
+          "format": "r32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": [
+        {
+          "name": "size",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 0,
+          "size": 4
+        },
+        {
+          "name": "seed",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 4,
+          "size": 4
+        },
+        {
+          "name": "octaves",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 8,
+          "size": 4
+        },
+        {
+          "name": "flags",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 12,
+          "size": 4
+        },
+        {
+          "name": "world_size",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 16,
+          "size": 4
+        },
+        {
+          "name": "amplitude",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 20,
+          "size": 4
+        },
+        {
+          "name": "frequency",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 24,
+          "size": 4
+        },
+        {
+          "name": "lacunarity",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 28,
+          "size": 4
+        },
+        {
+          "name": "gain",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 32,
+          "size": 4
+        },
+        {
+          "name": "ridge_mix",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 36,
+          "size": 4
+        },
+        {
+          "name": "warp_strength",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 40,
+          "size": 4
+        },
+        {
+          "name": "sea_level",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 44,
+          "size": 4
+        }
+      ],
+      "paramsBytes": 48,
+      "source": "kernels/base_height.wgsl"
+    }
+  }
+}
