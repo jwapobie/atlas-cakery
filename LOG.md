@@ -81,3 +81,6 @@ pick defaults (virtual pipes, 2048² tiles with an 8-texel halo) and document th
   The remote comes later from jwap.
 
 **Next** — CP2: pipe erosion, then timing at 4000² and the coarse-to-fine experiment (O4).
+- Toolchain installed: rust 1.100.1 (Homebrew), naga-cli 30.0.2 at `~/.cargo/bin/naga` (not on PATH;
+  call by full path). Smoke test: `base_height.wgsl` → SPIR-V (8.3 KB) and → GLSL compute both
+  compile clean.
