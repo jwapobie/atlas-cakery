@@ -54,7 +54,7 @@ at any of them.
   gives the same hash, screenshot is not black.
 - Exit: `node web/test.js` green; screenshot in `preview.png`.
 
-### CP2 — hydraulic erosion bake (the real physics) `[~]`  ← next
+### CP2 — hydraulic erosion bake (the real physics) `[x]` (2026-12-03)
 - Virtual-pipe / flux model: height `h`, water `w`, 4-direction outflow `f`, sediment `s`,
   deposition/erosion params per texel from the material map.
 - Discrete step decomposition flagged as "potential race" (outflow read from previous step only
@@ -65,7 +65,7 @@ at any of them.
 - Coarse-to-fine schedule (O4): e.g. 1000² long run → upsample → 4000² short refine.
 - Exit: visible valleys/drainage networks, deterministic across runs, timing documented.
 
-### CP3 — wind / aeolian pass + materials `[ ]`
+### CP3 — wind / aeolian pass + materials `[ ]`  ← next
 - Wind: directional advection of a loose-material field with slope- and material-dependent
   entrainment, plus an abrasion term that lowers exposed rock on the windward side.
 - Material map (`rgba8unorm`): material id + hardness + stability + rainfall; per-material

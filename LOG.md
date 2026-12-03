@@ -84,3 +84,55 @@ pick defaults (virtual pipes, 2048² tiles with an 8-texel halo) and document th
 - Toolchain installed: rust 1.100.1 (Homebrew), naga-cli 30.0.2 at `~/.cargo/bin/naga` (not on PATH;
   call by full path). Smoke test: `base_height.wgsl` → SPIR-V (8.3 KB) and → GLSL compute both
   compile clean.
+
+---
+
+## 2026-12-03 13:2x EST — CP2 started (jwap: "go ahead")
+
+**Design being built** (so a dropped session can resume):
+- State textures, all `rgba32float`, ping-ponged: `state` = (height, water, sediment, rain mult),
+  `flux` = outflow L/R/T/B in m³/s. Inputs read as `texture_2d<f32>` + `textureLoad`, output is
+  one write-only storage texture per pass, so each kernel uses 1 storage slot. No read-write storage
+  (that needs an optional WGSL feature).
+- Kernels: `level_init` (first level: seed state from base height + rain noise; later levels:
+  base_fine + bilinear(coarse_h − coarse_base), plus upsampled water/sediment), `thermal` (symmetric
+  pairwise talus exchange over 8 neighbours, conserves mass), `erode_flux` (virtual pipes, open
+  boundary), `erode_water` (water update, velocity, capacity, erode/deposit, rain),
+  `erode_advect` (semi-Lagrangian sediment advection + evaporation).
+- One shared `ErosionParams` uniform per level, constant across steps → no per-step uploads.
+  The manifest gets `paramSets` so kernels share one param list.
+- Step order: thermal → flux → water → advect. 3 state writes per step, so the parity flips each
+  step; two prebuilt bind-group sets.
+- Coarse-to-fine schedule: e.g. N/4 for many steps → N/2 → N for a short refine. Upsampling adds the
+  coarse *erosion delta* onto the fine base noise, so high-frequency detail is kept.
+
+---
+
+## 2026-12-03 14:0x EST — CP2: hydraulic erosion bake works, 4000² in 8.4 s
+
+**Done**
+- Kernels `level_init`, `erode_flux`, `erode_water`, `erode_advect` (+ `common/grid|pipes|thermal|
+  erosion_params.wgsl`). Standalone `thermal` kernel was folded into `erode_advect` (3 passes/step).
+  All 5 kernels compile WGSL → SPIR-V through naga.
+- `web/bake.js`: `Baker` host — explicit bind group layouts from the manifest, params at manifest
+  offsets, coarse-to-fine levels, chunked submits with progress. Written to be transliterated to C#.
+- Manifest `paramSets` (kernels share `ErosionParams`); new binding kind `texture`.
+- Base noise: soft basin floor + low rolling hills (the hard sea clamp made ~half the map flat).
+- Demo UI: erosion toggle, step scale, rain, capacity, thermal, water overlay; stats show per-level
+  timing and carve/fill vs the un-eroded base. `web/topdown.js` = top-down hillshade for review.
+- `web/rig.js` shared test rig; `web/shot.js` ad-hoc bake+screenshot for tuning.
+
+**Verified** (`node web/test.js --big`, all green, Apple M4)
+- noise + erosion: finite, carves (−72 m / +48 m at 512²), same seed → identical full-state hash.
+- 4000²: 8.40 s sim, 8.48 s with readback (1000²×2400 + 2000²×300 + 4000²×100). Linear cost,
+  ~1.55 ns per texel-step. Under the 10 s budget on a laptop GPU; a desktop card should have room
+  for more fine-level steps.
+- Tuning lessons are recorded in docs/00-architecture.md.
+
+**Known issues / for jwap**
+- Lots of standing water (~22–34% "wet"): every noise pit is a lake. Either a parallel
+  depression-fill pre-pass on the coarsest level, or more evaporation. Taste call.
+- The fine level only gets 100 steps; detail at 2 m is mostly inherited from 4 m.
+- Not yet: GPU timestamp queries (timing is wall clock around onSubmittedWorkDone).
+
+**Next** — CP3 wind + materials, unless jwap steers.

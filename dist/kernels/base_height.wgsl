@@ -130,11 +130,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let blended = mix(f * 0.5 + 0.5, r, P.ridge_mix);
 
-    // Sea level flattens basins; the exponent gives valleys a floor instead of a bowl.
+    // Soft basin floor: a smooth max(x, 0) instead of a hard clamp, so lowlands keep a gentle
+    // slope and water can drain instead of pooling on a perfectly flat plain.
     let sea = clamp(P.sea_level, 0.0, 0.95);
-    let e = max((blended - sea) / (1.0 - sea), 0.0);
-    let height = pow(e, 1.35) * P.amplitude;
+    let x = (blended - sea) / (1.0 - sea);
+    let k = 0.06;
+    let e = 0.5 * (x + sqrt(x * x + k * k));
+    // Low rolling hills everywhere, so no region is flat before erosion.
+    let hills = fbm2(p * 3.1 + vec2<f32>(4.1, 7.7), P.seed + 303u, 4u, 2.0, 0.5) * 0.5 + 0.5;
+    let height = (pow(e, 1.35) + 0.05 * hills) * P.amplitude;
 
-    // .g carries the raw 0..1 mask for downstream passes (rain, materials).
-    textureStore(height_out, gid.xy, vec4<f32>(height, blended, 0.0, 0.0));
+    textureStore(height_out, gid.xy, vec4<f32>(height, 0.0, 0.0, 0.0));
 }

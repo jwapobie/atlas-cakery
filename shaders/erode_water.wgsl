@@ -1,0 +1,78 @@
+// Virtual pipes, step 2: water update, velocity, erosion/deposition, rain.
+//
+//   w' = w + dt * (inflow - outflow) / l^2
+//   C  = capacity * max(sin(slope), min_slope) * q^flow_exp     (stream power; q = |flow| / l,
+//        unit discharge in m^2/s, so thin sheet flow carries little and channels carry a lot)
+//   C > s: erode  min(erosion * (C - s), max_erode) into suspension
+//   C < s: deposit deposition * (s - C)
+// Rain is added after the update so it enters the flux on the next step.
+//#include "common/grid.wgsl"
+//#include "common/erosion_params.wgsl"
+//#include "common/pipes.wgsl"
+
+@group(0) @binding(1) var state_in: texture_2d<f32>;
+@group(0) @binding(2) var flux: texture_2d<f32>;
+@group(0) @binding(3) var state_out: texture_storage_2d<rgba32float, write>;
+
+fn height_at(q: vec2<i32>, n: i32) -> f32 {
+    return textureLoad(state_in, clamp_grid(q, n), 0).x;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= P.size || gid.y >= P.size) {
+        return;
+    }
+    let p = vec2<i32>(gid.xy);
+    let n = i32(P.size);
+    let s = textureLoad(state_in, p, 0);
+    let f = textureLoad(flux, p, 0);
+
+    let area = P.cell * P.cell;
+    let outflow = f.x + f.y + f.z + f.w;
+    let w1 = max(s.y + P.dt * (inflow(flux, p, n) - outflow) / area, 0.0);
+    let flow = net_flow(flux, p, n);
+    let q = length(flow) / P.cell;
+
+    // Steepest-descent (upwind) slope over 8 neighbours, not a central difference: central
+    // differences ignore the centre texel, so odd and even texels decouple into a checkerboard,
+    // and 4-neighbour descent etches axis-aligned rills.
+    // Never erode below the lowest neighbour either: that is what digs isolated pits.
+    var drop = 0.0;      // steepest drop per metre
+    var floor_room = 0.0; // height above the lowest neighbour
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            if (dx == 0 && dy == 0) {
+                continue;
+            }
+            let dh = s.x - height_at(p + vec2<i32>(dx, dy), n);
+            var d = P.cell;
+            if (dx != 0 && dy != 0) {
+                d = P.cell * 1.41421356;
+            }
+            drop = max(drop, dh / d);
+            floor_room = max(floor_room, dh);
+        }
+    }
+    let gx = drop;
+    let gy = 0.0;
+    let g2 = gx * gx + gy * gy;
+    let sin_slope = sqrt(g2 / (1.0 + g2));
+
+    let cap = P.capacity * max(sin_slope, P.min_slope) * pow(q, P.flow_exp);
+
+    var h = s.x;
+    var sed = s.z;
+    if (cap > sed) {
+        let amt = min(min(P.erosion * (cap - sed), P.max_erode), floor_room);
+        h = h - amt;
+        sed = sed + amt;
+    } else {
+        let amt = P.deposition * (sed - cap);
+        h = h + amt;
+        sed = sed - amt;
+    }
+
+    let w2 = w1 + P.rain_rate * s.w * P.dt;
+    textureStore(state_out, p, vec4<f32>(h, w2, sed, s.w));
+}

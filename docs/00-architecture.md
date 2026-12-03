@@ -53,53 +53,51 @@ textures, so the same shaders run there for CI.
 
 All sizes are parameters, not constants: `size_texels = world_size / texel_meters`.
 
-## Channels (baked stage)
-
-State is split across separate textures because WebGPU gives 4 storage texture slots per stage and
-because half of these don't need 32-bit:
+## Channels (baked stage) — as built in CP2
 
 | texture | format | contents | notes |
 |---|---|---|---|
-| `state_a` | `rgba32float` | height, water depth, sediment, flow accumulation | ping-ponged |
-| `state_b` | `rgba32float` | outflow L/R/B/T (virtual pipes) | ping-ponged, only during the hydraulic pass |
-| `material` | `rgba8unorm` | material id, hardness, stability, spare | written by seed pass, read-only during sim |
-| `normal` | `rgba16float` | derived normal xz + AO | derived after bake |
+| `state` ×2 | `rgba32float` | height, water depth, suspended sediment, rain multiplier | ping-pong, 2 writes/step |
+| `flux` ×2 | `rgba32float` | outflow L/R/T/B (m³/s) | ping-pong, 1 write/step |
+| `base` | `r32float` | un-eroded noise height for this level | kept one level for upsampling |
 
-`r32float` cannot be filtered in WebGPU without `float32-filterable`; everything samples by
-`textureLoad` at integer coords, so that's not a limitation, but the *display* path uses
-`r32float` + nearest and does its own bilinear in the vertex/normal code where needed.
+Inputs are bound as `texture_2d<f32>` (`unfilterable-float`) and read with `textureLoad`; each
+kernel writes exactly one `texture_storage_2d<…, write>`. So every kernel uses **1 storage
+texture slot**, and nothing needs read-write storage textures (an optional WGSL feature).
+Bind group layouts are built explicitly from the manifest, never `layout: 'auto'`, so the web and
+Godot hosts declare identical bindings. Material map comes in CP3.
 
-**r8flipmask-style single-channel 8-bit storage is not a valid WebGPU storage format.** 8-bit
-storage means `rgba8*`. Any place we want a 1-byte mask, it's either `rgba8unorm` (wasteful but
-fine) or `r32uint` bit-packed (channels share one 32-bit word — the cheapest option for the
-material map once there are 4+ 8-bit fields).
+## Simulation model — as built in CP2
 
-## Simulation model
+Coarse-to-fine levels (default 3: N/4, N/2, N; steps 2400/300/100). Per level:
 
-Baked stage, in dispatch order per iteration:
+1. `base_height` — noise height at this level's resolution (resolution independent in uv space).
+2. `level_init` — first level: state = (base, initial water, 0, rain). Later levels:
+   base_fine + cubic-B-spline(coarse_h − coarse_base), plus filtered water/sediment. Upsampling
+   the *erosion delta* keeps the fine level's own noise; the B-spline low-passes grid-scale noise
+   so it is not magnified into blocks.
+3. per step, 3 dispatches:
+   - `erode_flux` — virtual pipes, open boundary (water drains off the map edge).
+   - `erode_water` — water update, then stream-power capacity
+     `C = capacity · max(sinθ, min_slope) · q^flow_exp`, q = unit discharge (m²/s).
+     θ is the steepest 8-neighbour descent; erosion is capped so a texel never drops below its
+     lowest neighbour (no pit digging). Rain added last.
+   - `erode_advect` — semi-Lagrangian sediment advection, evaporation, and hillslope transport
+     (talus + linear creep) fused in, since this pass does not otherwise move height.
 
-1. `seed_height` — noise base (fBm + ridged, per-material blend factors). Once.
-2. `seed_rain` — rainfall from an orographic proxy (upwind slope + a low-frequency noise mask). Once.
-3. `hydraulic` — virtual pipes:
-   - compute outflow to the 4 neighbours from water depth + slope, scaled by `dt * A * g / l`
-   - total outflow cannot exceed available water (scale down by `min(1, w / sum_out)`)
-   - flux in = sum of neighbour outflows to me → `dw`
-   - sediment capacity ∝ `slope * flux * velocity`; erode/deposit with a material hardness term
-   - update `h`, `w`, `s` (`state_a`), and `outflow` (`state_b`)
-   - 2 textures in, 2 out, 1 uniform buffer, one material texture read → 3 storage slots.
-4. `thermal` — talus slumping: move excess above the material's angle of repose to the steepest
-   neighbours. Gather form; equal split, no atomics.
-5. `wind` — directional advection of the loose-material field, entrainment ∝ exposure (normal
-   against the wind), deposition in the lee. Implemented as a semi-Lagrangian gather along the wind
-   vector, so it is order-independent.
-6. `derive` — normals, flow accumulation shading data, AO bake.
+`dt = cfl · sqrt(cell / (4 g pipe_area))` per level (the pipe model's stability bound scales
+with sqrt(cell), so coarse levels take bigger steps). Creep is physical (κ m²/s) and converted to a
+per-step coefficient κ·dt/cell² on the host, so it is the same process at every level.
 
-Every step is a **gather**: an invocation reads its own texel plus neighbours and writes only its
-own texel. No `atomic<u32>`, no random writes. That is what makes tiling with a halo valid and
-makes Metal-vs-Vulkan parity plausible.
+Measured on Apple M4 (Chrome, Metal): **~1.55 ns per texel-step**, linear in texel count.
+4000²: 1000²×2400 = 3.9 s, 2000²×300 = 1.9 s, 4000²×100 = 2.6 s → 8.4 s sim, 8.5 s incl. readback.
 
-Tileability: hydraulic/thermal/wind are all local within `dt`-bounded flow distance, so a bake over
-a tile needs a halo of ~8–16 texels (flow speed × iterations). Stitch tiles on write.
+Lessons from tuning (each one was a visible artifact):
+- velocity-based capacity → pockmarks everywhere (thin films hit max speed). Use discharge.
+- central-difference slope → checkerboard. Use steepest descent over 8 neighbours.
+- 4-neighbour descent → axis-aligned rills at 2 m. 8 neighbours + creep.
+- bilinear level upsampling → blocky terraces. Cubic B-spline.
+- creep as a per-step texel constant → coarse levels flattened. Make it physical (κ).
 
 ## Params: no push constants
 

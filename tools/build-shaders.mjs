@@ -94,6 +94,17 @@ for (const k of manifest.kernels) {
 
 	const uniformBindings = k.bindings.filter((b) => b.kind === 'uniform');
 	if (uniformBindings.length !== 1) fail(`${label}: expected exactly one uniform binding for params, got ${uniformBindings.length}`);
+	// "params": "<set>" shares one param list (and struct) across kernels via manifest.paramSets.
+	if (typeof k.params === 'string') {
+		const set = manifest.paramSets?.[k.params];
+		if (!set) fail(`${label}: unknown paramSet "${k.params}"`);
+		else {
+			if (uniformBindings[0] && uniformBindings[0].struct !== set.struct)
+				fail(`${label}: uniform struct ${uniformBindings[0].struct} != paramSet struct ${set.struct}`);
+			k.paramSet = k.params;
+			k.params = set.params;
+		}
+	}
 	const paramInfo = layoutParams(label, k.params ?? []);
 
 	// Params must be declared in the WGSL struct in manifest order.
@@ -121,6 +132,7 @@ for (const k of manifest.kernels) {
 		bindings: k.bindings,
 		params: paramInfo.fields,
 		paramsBytes: paramInfo.size,
+		paramSet: k.paramSet ?? null,
 		source: `kernels/${k.name}.wgsl`,
 	};
 	console.log(

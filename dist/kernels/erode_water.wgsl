@@ -1,0 +1,170 @@
+// Virtual pipes, step 2: water update, velocity, erosion/deposition, rain.
+//
+//   w' = w + dt * (inflow - outflow) / l^2
+//   C  = capacity * max(sin(slope), min_slope) * q^flow_exp     (stream power; q = |flow| / l,
+//        unit discharge in m^2/s, so thin sheet flow carries little and channels carry a lot)
+//   C > s: erode  min(erosion * (C - s), max_erode) into suspension
+//   C < s: deposit deposition * (s - C)
+// Rain is added after the update so it enters the flux on the next step.
+// ---- begin common/grid.wgsl ----
+// Grid helpers shared by the bake kernels.
+// Coordinates are texel indices (i32). The grid is square, P.size texels across.
+
+fn in_grid(q: vec2<i32>, n: i32) -> bool {
+    return q.x >= 0 && q.y >= 0 && q.x < n && q.y < n;
+}
+
+fn clamp_grid(q: vec2<i32>, n: i32) -> vec2<i32> {
+    return clamp(q, vec2<i32>(0), vec2<i32>(n - 1));
+}
+
+// Pipe directions, fixed order everywhere: L(-x), R(+x), T(-y), B(+y).
+// Flux textures store outflow in that order: .x=L .y=R .z=T .w=B.
+const DIR_L = vec2<i32>(-1, 0);
+const DIR_R = vec2<i32>(1, 0);
+const DIR_T = vec2<i32>(0, -1);
+const DIR_B = vec2<i32>(0, 1);
+
+// ---- end common/grid.wgsl ----
+// ---- begin common/erosion_params.wgsl ----
+// One parameter block shared by every per-step bake kernel (erode_*).
+// Field order must match manifest.json paramSets.erosion; tools/build-shaders.mjs checks it.
+// Units: metres, seconds. Constant for a whole level, so the host uploads it once per level.
+
+struct ErosionParams {
+    size: u32,
+    seed: u32,
+    flags: u32,
+    reserved: u32,
+    cell: f32,
+    dt: f32,
+    gravity: f32,
+    pipe_area: f32,
+    flux_damping: f32,
+    rain_rate: f32,
+    evaporation: f32,
+    capacity: f32,
+    erosion: f32,
+    deposition: f32,
+    min_slope: f32,
+    flow_exp: f32,
+    max_erode: f32,
+    max_speed: f32,
+    talus: f32,
+    thermal_rate: f32,
+    creep: f32,
+};
+
+@group(0) @binding(0) var<uniform> P: ErosionParams;
+
+// ---- end common/erosion_params.wgsl ----
+// ---- begin common/pipes.wgsl ----
+// Virtual-pipe helpers shared by erode_water and erode_advect. Needs grid.wgsl.
+
+fn flux_at(fl: texture_2d<f32>, q: vec2<i32>, n: i32) -> vec4<f32> {
+    if (!in_grid(q, n)) {
+        return vec4<f32>(0.0);
+    }
+    return textureLoad(fl, q, 0);
+}
+
+// Net volumetric flow through a cell along x and y (m^3/s), averaged over its two faces.
+// Inflow from the left neighbour is its R pipe, from the right neighbour its L pipe, etc.
+fn net_flow(fl: texture_2d<f32>, p: vec2<i32>, n: i32) -> vec2<f32> {
+    let f = flux_at(fl, p, n);
+    let fl_l = flux_at(fl, p + DIR_L, n);
+    let fl_r = flux_at(fl, p + DIR_R, n);
+    let fl_t = flux_at(fl, p + DIR_T, n);
+    let fl_b = flux_at(fl, p + DIR_B, n);
+    return vec2<f32>(
+        (fl_l.y - f.x + f.y - fl_r.x) * 0.5,
+        (fl_t.w - f.z + f.w - fl_b.z) * 0.5
+    );
+}
+
+// Total inflow into p from its 4 neighbours (m^3/s).
+fn inflow(fl: texture_2d<f32>, p: vec2<i32>, n: i32) -> f32 {
+    return flux_at(fl, p + DIR_L, n).y
+        + flux_at(fl, p + DIR_R, n).x
+        + flux_at(fl, p + DIR_T, n).w
+        + flux_at(fl, p + DIR_B, n).z;
+}
+
+// Water velocity (m/s) from net flow and mean depth, clamped to max_speed.
+fn velocity(flow: vec2<f32>, depth: f32, cell: f32, max_speed: f32) -> vec2<f32> {
+    let v = flow / (cell * max(depth, 1e-3));
+    let sp = length(v);
+    if (sp > max_speed) {
+        return v * (max_speed / sp);
+    }
+    return v;
+}
+
+// ---- end common/pipes.wgsl ----
+
+@group(0) @binding(1) var state_in: texture_2d<f32>;
+@group(0) @binding(2) var flux: texture_2d<f32>;
+@group(0) @binding(3) var state_out: texture_storage_2d<rgba32float, write>;
+
+fn height_at(q: vec2<i32>, n: i32) -> f32 {
+    return textureLoad(state_in, clamp_grid(q, n), 0).x;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= P.size || gid.y >= P.size) {
+        return;
+    }
+    let p = vec2<i32>(gid.xy);
+    let n = i32(P.size);
+    let s = textureLoad(state_in, p, 0);
+    let f = textureLoad(flux, p, 0);
+
+    let area = P.cell * P.cell;
+    let outflow = f.x + f.y + f.z + f.w;
+    let w1 = max(s.y + P.dt * (inflow(flux, p, n) - outflow) / area, 0.0);
+    let flow = net_flow(flux, p, n);
+    let q = length(flow) / P.cell;
+
+    // Steepest-descent (upwind) slope over 8 neighbours, not a central difference: central
+    // differences ignore the centre texel, so odd and even texels decouple into a checkerboard,
+    // and 4-neighbour descent etches axis-aligned rills.
+    // Never erode below the lowest neighbour either: that is what digs isolated pits.
+    var drop = 0.0;      // steepest drop per metre
+    var floor_room = 0.0; // height above the lowest neighbour
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            if (dx == 0 && dy == 0) {
+                continue;
+            }
+            let dh = s.x - height_at(p + vec2<i32>(dx, dy), n);
+            var d = P.cell;
+            if (dx != 0 && dy != 0) {
+                d = P.cell * 1.41421356;
+            }
+            drop = max(drop, dh / d);
+            floor_room = max(floor_room, dh);
+        }
+    }
+    let gx = drop;
+    let gy = 0.0;
+    let g2 = gx * gx + gy * gy;
+    let sin_slope = sqrt(g2 / (1.0 + g2));
+
+    let cap = P.capacity * max(sin_slope, P.min_slope) * pow(q, P.flow_exp);
+
+    var h = s.x;
+    var sed = s.z;
+    if (cap > sed) {
+        let amt = min(min(P.erosion * (cap - sed), P.max_erode), floor_room);
+        h = h - amt;
+        sed = sed + amt;
+    } else {
+        let amt = P.deposition * (sed - cap);
+        h = h + amt;
+        sed = sed - amt;
+    }
+
+    let w2 = w1 + P.rain_rate * s.w * P.dt;
+    textureStore(state_out, p, vec4<f32>(h, w2, sed, s.w));
+}

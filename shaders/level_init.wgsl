@@ -1,0 +1,103 @@
+// Builds the sim state for one level of the coarse-to-fine bake.
+//
+//   first level (P.first == 1): state = (base height, initial water, 0 sediment, rain multiplier)
+//   later levels:               state = base_fine + bilinear(coarse_h - coarse_base),
+//                                       bilinear coarse water and sediment, fresh rain multiplier
+//
+// Upsampling the coarse *erosion delta* (not the coarse height) keeps the fine level's own
+// high-frequency noise while inheriting the drainage the coarse levels carved.
+// Gather-only: writes its own texel.
+//#include "common/noise.wgsl"
+//#include "common/grid.wgsl"
+
+struct LevelInitParams {
+    size: u32,
+    coarse_size: u32,
+    seed: u32,
+    first: u32,
+    rain_base: f32,
+    rain_var: f32,
+    rain_freq: f32,
+    initial_water: f32,
+};
+
+@group(0) @binding(0) var<uniform> P: LevelInitParams;
+@group(0) @binding(1) var base_fine: texture_2d<f32>;
+@group(0) @binding(2) var base_coarse: texture_2d<f32>;
+@group(0) @binding(3) var state_coarse: texture_2d<f32>;
+@group(0) @binding(4) var state_out: texture_storage_2d<rgba32float, write>;
+
+// Bilinear fetch at a continuous texel coordinate (texel centres at integer + 0.5), clamped.
+fn bilerp(t: texture_2d<f32>, pos: vec2<f32>, n: i32) -> vec4<f32> {
+    let q = pos - vec2<f32>(0.5);
+    let f = floor(q);
+    let a = q - f;
+    let i = vec2<i32>(f);
+    let v00 = textureLoad(t, clamp_grid(i, n), 0);
+    let v10 = textureLoad(t, clamp_grid(i + vec2<i32>(1, 0), n), 0);
+    let v01 = textureLoad(t, clamp_grid(i + vec2<i32>(0, 1), n), 0);
+    let v11 = textureLoad(t, clamp_grid(i + vec2<i32>(1, 1), n), 0);
+    return mix(mix(v00, v10, a.x), mix(v01, v11, a.x), a.y);
+}
+
+// Cubic B-spline weights for fractional offset t: smooth (C2) and non-interpolating, so grid-scale
+// noise in the coarse level is low-passed instead of being magnified into blocks.
+fn bspline_w(t: f32) -> vec4<f32> {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    return vec4<f32>(
+        (1.0 - 3.0 * t + 3.0 * t2 - t3) / 6.0,
+        (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0,
+        (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0,
+        t3 / 6.0
+    );
+}
+
+// B-spline-filtered (coarse state - coarse base, i.e. the erosion delta) in .x, and filtered
+// water/sediment in .y/.z.
+fn bspline_delta(pos: vec2<f32>, n: i32) -> vec4<f32> {
+    let q = pos - vec2<f32>(0.5);
+    let f = floor(q);
+    let a = q - f;
+    let i = vec2<i32>(f);
+    let wx = bspline_w(a.x);
+    let wy = bspline_w(a.y);
+    var acc = vec4<f32>(0.0);
+    for (var y = 0; y < 4; y = y + 1) {
+        for (var x = 0; x < 4; x = x + 1) {
+            let c = clamp_grid(i + vec2<i32>(x - 1, y - 1), n);
+            let s = textureLoad(state_coarse, c, 0);
+            let b = textureLoad(base_coarse, c, 0).x;
+            acc = acc + (wx[x] * wy[y]) * vec4<f32>(s.x - b, s.y, s.z, 0.0);
+        }
+    }
+    return acc;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= P.size || gid.y >= P.size) {
+        return;
+    }
+    let p = vec2<i32>(gid.xy);
+    let n = i32(P.size);
+    let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / f32(P.size);
+
+    // Rain multiplier: low-frequency noise, resolution independent (uv space), so every level
+    // of the same bake sees the same rain map.
+    let rn = fbm2(uv * P.rain_freq, P.seed + 4099u, 4u, 2.0, 0.5);
+    let rain = clamp(P.rain_base + P.rain_var * rn, 0.05, 4.0);
+
+    let hb = textureLoad(base_fine, p, 0).x;
+
+    if (P.first == 1u) {
+        textureStore(state_out, p, vec4<f32>(hb, P.initial_water, 0.0, rain));
+        return;
+    }
+
+    let nc = i32(P.coarse_size);
+    let cpos = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * (f32(P.coarse_size) / f32(P.size));
+    let cs = bspline_delta(cpos, nc);
+    let h = hb + cs.x;
+    textureStore(state_out, p, vec4<f32>(h, max(cs.y, 0.0), max(cs.z, 0.0), rain));
+}

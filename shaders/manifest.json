@@ -6,26 +6,392 @@
       "name": "base_height",
       "file": "shaders/base_height.wgsl",
       "entry": "main",
-      "workgroup": [8, 8, 1],
-      "dispatch": { "mode": "grid", "size_param": "size" },
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
       "bindings": [
-        { "binding": 0, "kind": "uniform", "name": "P", "struct": "BaseHeightParams" },
-        { "binding": 1, "kind": "storage_texture", "name": "height_out", "format": "r32float", "access": "write", "dimension": "2d" }
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "BaseHeightParams"
+        },
+        {
+          "binding": 1,
+          "kind": "storage_texture",
+          "name": "height_out",
+          "format": "r32float",
+          "access": "write",
+          "dimension": "2d"
+        }
       ],
       "params": [
-        { "name": "size", "type": "u32" },
-        { "name": "seed", "type": "u32" },
-        { "name": "octaves", "type": "u32" },
-        { "name": "flags", "type": "u32" },
-        { "name": "world_size", "type": "f32" },
-        { "name": "amplitude", "type": "f32" },
-        { "name": "frequency", "type": "f32" },
-        { "name": "lacunarity", "type": "f32" },
-        { "name": "gain", "type": "f32" },
-        { "name": "ridge_mix", "type": "f32" },
-        { "name": "warp_strength", "type": "f32" },
-        { "name": "sea_level", "type": "f32" }
+        {
+          "name": "size",
+          "type": "u32"
+        },
+        {
+          "name": "seed",
+          "type": "u32"
+        },
+        {
+          "name": "octaves",
+          "type": "u32"
+        },
+        {
+          "name": "flags",
+          "type": "u32"
+        },
+        {
+          "name": "world_size",
+          "type": "f32"
+        },
+        {
+          "name": "amplitude",
+          "type": "f32"
+        },
+        {
+          "name": "frequency",
+          "type": "f32"
+        },
+        {
+          "name": "lacunarity",
+          "type": "f32"
+        },
+        {
+          "name": "gain",
+          "type": "f32"
+        },
+        {
+          "name": "ridge_mix",
+          "type": "f32"
+        },
+        {
+          "name": "warp_strength",
+          "type": "f32"
+        },
+        {
+          "name": "sea_level",
+          "type": "f32"
+        }
+      ]
+    },
+    {
+      "name": "level_init",
+      "file": "shaders/level_init.wgsl",
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "LevelInitParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "base_fine",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "base_coarse",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "texture",
+          "name": "state_coarse",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 4,
+          "kind": "storage_texture",
+          "name": "state_out",
+          "format": "rgba32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": [
+        {
+          "name": "size",
+          "type": "u32"
+        },
+        {
+          "name": "coarse_size",
+          "type": "u32"
+        },
+        {
+          "name": "seed",
+          "type": "u32"
+        },
+        {
+          "name": "first",
+          "type": "u32"
+        },
+        {
+          "name": "rain_base",
+          "type": "f32"
+        },
+        {
+          "name": "rain_var",
+          "type": "f32"
+        },
+        {
+          "name": "rain_freq",
+          "type": "f32"
+        },
+        {
+          "name": "initial_water",
+          "type": "f32"
+        }
+      ]
+    },
+    {
+      "name": "erode_flux",
+      "file": "shaders/erode_flux.wgsl",
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "ErosionParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "state_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "flux_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "storage_texture",
+          "name": "flux_out",
+          "format": "rgba32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": "erosion"
+    },
+    {
+      "name": "erode_water",
+      "file": "shaders/erode_water.wgsl",
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "ErosionParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "state_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "flux",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "storage_texture",
+          "name": "state_out",
+          "format": "rgba32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": "erosion"
+    },
+    {
+      "name": "erode_advect",
+      "file": "shaders/erode_advect.wgsl",
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "ErosionParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "state_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "flux",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "storage_texture",
+          "name": "state_out",
+          "format": "rgba32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": "erosion"
+    }
+  ],
+  "paramSets": {
+    "erosion": {
+      "struct": "ErosionParams",
+      "params": [
+        {
+          "name": "size",
+          "type": "u32"
+        },
+        {
+          "name": "seed",
+          "type": "u32"
+        },
+        {
+          "name": "flags",
+          "type": "u32"
+        },
+        {
+          "name": "reserved",
+          "type": "u32"
+        },
+        {
+          "name": "cell",
+          "type": "f32"
+        },
+        {
+          "name": "dt",
+          "type": "f32"
+        },
+        {
+          "name": "gravity",
+          "type": "f32"
+        },
+        {
+          "name": "pipe_area",
+          "type": "f32"
+        },
+        {
+          "name": "flux_damping",
+          "type": "f32"
+        },
+        {
+          "name": "rain_rate",
+          "type": "f32"
+        },
+        {
+          "name": "evaporation",
+          "type": "f32"
+        },
+        {
+          "name": "capacity",
+          "type": "f32"
+        },
+        {
+          "name": "erosion",
+          "type": "f32"
+        },
+        {
+          "name": "deposition",
+          "type": "f32"
+        },
+        {
+          "name": "min_slope",
+          "type": "f32"
+        },
+        {
+          "name": "flow_exp",
+          "type": "f32"
+        },
+        {
+          "name": "max_erode",
+          "type": "f32"
+        },
+        {
+          "name": "max_speed",
+          "type": "f32"
+        },
+        {
+          "name": "talus",
+          "type": "f32"
+        },
+        {
+          "name": "thermal_rate",
+          "type": "f32"
+        },
+        {
+          "name": "creep",
+          "type": "f32"
+        }
       ]
     }
-  ]
+  }
 }
