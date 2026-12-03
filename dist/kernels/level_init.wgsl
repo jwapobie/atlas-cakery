@@ -1,6 +1,7 @@
 // Builds the sim state for one level of the coarse-to-fine bake.
 //
-//   first level (P.first == 1): state = (base height, initial water, 0 sediment, rain multiplier)
+//   first level (P.first == 1): state = (base height raised toward the spill surface, lake water,
+//                               0 sediment, rain multiplier); see the depression note below
 //   later levels:               state = base_fine + bilinear(coarse_h - coarse_base),
 //                                       bilinear coarse water and sediment, fresh rain multiplier
 //
@@ -122,6 +123,7 @@ struct LevelInitParams {
     rain_var: f32,
     rain_freq: f32,
     initial_water: f32,
+    fill_depth: f32,
 };
 
 @group(0) @binding(0) var<uniform> P: LevelInitParams;
@@ -129,6 +131,7 @@ struct LevelInitParams {
 @group(0) @binding(2) var base_coarse: texture_2d<f32>;
 @group(0) @binding(3) var state_coarse: texture_2d<f32>;
 @group(0) @binding(4) var state_out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(5) var fill: texture_2d<f32>; // spill surface, first level only
 
 // Bilinear fetch at a continuous texel coordinate (texel centres at integer + 0.5), clamped.
 fn bilerp(t: texture_2d<f32>, pos: vec2<f32>, n: i32) -> vec4<f32> {
@@ -194,7 +197,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let hb = textureLoad(base_fine, p, 0).x;
 
     if (P.first == 1u) {
-        textureStore(state_out, p, vec4<f32>(hb, P.initial_water, 0.0, rain));
+        // Depression handling: raise every pit floor by up to fill_depth toward the spill
+        // surface; whatever depth is left starts as standing water, so deep basins begin as
+        // lakes at their spill level and overflow through their outlet instead of swallowing
+        // the river. Pits shallower than fill_depth vanish.
+        let depth = max(textureLoad(fill, p, 0).x - hb, 0.0);
+        let raise = min(depth, P.fill_depth);
+        textureStore(state_out, p, vec4<f32>(hb + raise, depth - raise + P.initial_water, 0.0, rain));
         return;
     }
 

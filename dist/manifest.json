@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T18:28:37.038Z",
+  "generatedAt": "2026-12-03T18:42:10.490Z",
   "kernels": {
     "base_height": {
       "entry": "main",
@@ -119,6 +119,211 @@
       "paramSet": null,
       "source": "kernels/base_height.wgsl"
     },
+    "fill_init": {
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "FillParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "terrain",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "storage_texture",
+          "name": "fill_out",
+          "format": "r32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": [
+        {
+          "name": "size",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 0,
+          "size": 4
+        },
+        {
+          "name": "reserved0",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 4,
+          "size": 4
+        },
+        {
+          "name": "reserved1",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 8,
+          "size": 4
+        },
+        {
+          "name": "reserved2",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 12,
+          "size": 4
+        },
+        {
+          "name": "cell",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 16,
+          "size": 4
+        },
+        {
+          "name": "eps_slope",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 20,
+          "size": 4
+        },
+        {
+          "name": "big",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 24,
+          "size": 4
+        },
+        {
+          "name": "reserved3",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 28,
+          "size": 4
+        }
+      ],
+      "paramsBytes": 32,
+      "paramSet": "fill",
+      "source": "kernels/fill_init.wgsl"
+    },
+    "fill_step": {
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "FillParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "terrain",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "fill_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "storage_texture",
+          "name": "fill_out",
+          "format": "r32float",
+          "access": "write",
+          "dimension": "2d"
+        },
+        {
+          "binding": 4,
+          "kind": "storage_buffer",
+          "name": "changed",
+          "access": "read_write"
+        }
+      ],
+      "params": [
+        {
+          "name": "size",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 0,
+          "size": 4
+        },
+        {
+          "name": "reserved0",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 4,
+          "size": 4
+        },
+        {
+          "name": "reserved1",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 8,
+          "size": 4
+        },
+        {
+          "name": "reserved2",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 12,
+          "size": 4
+        },
+        {
+          "name": "cell",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 16,
+          "size": 4
+        },
+        {
+          "name": "eps_slope",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 20,
+          "size": 4
+        },
+        {
+          "name": "big",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 24,
+          "size": 4
+        },
+        {
+          "name": "reserved3",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 28,
+          "size": 4
+        }
+      ],
+      "paramsBytes": 32,
+      "paramSet": "fill",
+      "source": "kernels/fill_step.wgsl"
+    },
     "level_init": {
       "entry": "main",
       "workgroup": [
@@ -164,6 +369,13 @@
           "name": "state_out",
           "format": "rgba32float",
           "access": "write",
+          "dimension": "2d"
+        },
+        {
+          "binding": 5,
+          "kind": "texture",
+          "name": "fill",
+          "sampleType": "unfilterable-float",
           "dimension": "2d"
         }
       ],
@@ -223,9 +435,16 @@
           "wgslType": "f32",
           "offset": 28,
           "size": 4
+        },
+        {
+          "name": "fill_depth",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 32,
+          "size": 4
         }
       ],
-      "paramsBytes": 32,
+      "paramsBytes": 48,
       "paramSet": null,
       "source": "kernels/level_init.wgsl"
     },

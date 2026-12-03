@@ -136,3 +136,28 @@ pick defaults (virtual pipes, 2048² tiles with an 8-texel halo) and document th
 - Not yet: GPU timestamp queries (timing is wall clock around onSubmittedWorkDone).
 
 **Next** — CP3 wind + materials, unless jwap steers.
+
+---
+
+## 2026-12-03 14:2x EST — CP2.1: depression fill (jwap chose option 2)
+
+**Done**
+- `fill_init` / `fill_step` kernels (Planchon–Darboux, gather-only, atomic `changed` flag as an
+  early-stop hint). Runs on the coarsest level only. Kernels are split one-entry-per-file (`main`)
+  because Godot's SPIR-V loader expects that.
+- `level_init`: raise terrain by min(spill depth, fill_depth); leftover depth starts as lake water at
+  spill level. Per-texel version of "fill shallow pits, keep deep basins as lakes" (a per-basin
+  max-depth flood would be a second iterative pass; told jwap, offered later).
+- UI slider "pit fill m" (default 15). Manifest binding kind `storage_buffer`.
+- Evaporation 0.004 → 0.02. This was the real cause of the standing water: rain/evap sets the
+  equilibrium sheet depth, and 0.5 m flooded every plain. With fill alone at 4000², wet went *up*
+  (34% → 39–44%) because filled bowls became flat marsh.
+
+**Verified** (`node web/test.js --big`, all green)
+- 4000²: fill 1024 it / 151 ms, total 8.55 s sim, 8.62 s with readback.
+- 512² wet 17.7% (was 22.5%); 4000² wet ~30% (was 34%), rivers connected end to end.
+- Same-seed full-state hash still identical.
+
+**Open** — big filled bowls still read as braided wetland at 4000². The real fix is base noise with
+large-scale drainage (e.g. a tilted/ridged continent mask), which is also what CP3's material +
+rain seeding touches.

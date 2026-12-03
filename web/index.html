@@ -53,6 +53,7 @@
   <div class="row"><label>rain</label><input id="rain" type="range" min="0.0005" max="0.008" step="0.0005" value="0.002"><span class="val" id="rainv">0.002</span></div>
   <div class="row"><label>capacity</label><input id="cap" type="range" min="0.05" max="3" step="0.05" value="1"><span class="val" id="capv">1</span></div>
   <div class="row"><label>thermal</label><input id="therm" type="range" min="0" max="1" step="0.05" value="0.5"><span class="val" id="thermv">0.5</span></div>
+  <div class="row"><label>pit fill m</label><input id="filld" type="range" min="0" max="60" step="1" value="15"><span class="val" id="filldv">15</span></div>
   <div class="row"><label>show water</label><input id="showw" type="checkbox" checked><span class="val"></span></div>
   <button id="go">Rebake</button>
   <div id="stats">booting…</div>
@@ -102,6 +103,7 @@ const cfg = {
   rain: DEFAULT_EROSION.rain_rate,
   capacity: DEFAULT_EROSION.capacity,
   thermal: DEFAULT_EROSION.thermal_rate,
+  fillDepth: DEFAULT_BAKE.fillDepth,
   showWater: true,
 };
 
@@ -151,7 +153,7 @@ async function bake(c) {
       size: N,
       worldSize: c.worldSize,
       noise: noiseParams(c),
-      bake: { steps, levels: c.levels ?? DEFAULT_BAKE.levels, ...(c.bakeX ?? {}) },
+      bake: { steps, levels: c.levels ?? DEFAULT_BAKE.levels, fillDepth: c.fillDepth, ...(c.bakeX ?? {}) },
       erosion: { rain_rate: c.rain, capacity: c.capacity, thermal_rate: c.thermal, ...(c.erosionX ?? {}) },
     }, (p) => log(`baking ${N}²  level ${p.level} (${p.size}²)  step ${p.step}/${p.steps}  total ${p.done}/${p.totalSteps}`));
     stateTex = r.stateTex; timings = r.timings; gpuMs = r.gpuMs;
@@ -331,10 +333,11 @@ function readUI() {
   cfg.rain = Number($('rain').value);
   cfg.capacity = Number($('cap').value);
   cfg.thermal = Number($('therm').value);
+  cfg.fillDepth = Number($('filld').value);
   cfg.showWater = $('showw').checked;
 }
 
-for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm']) {
+for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld']) {
   $(id).addEventListener('input', () => { $(id + 'v').textContent = $(id).value; });
 }
 $('showw').addEventListener('change', () => { uShowWater.value = $('showw').checked ? 1 : 0; });
@@ -359,7 +362,9 @@ async function regenerate(overrides = {}) {
     st.stateHash = hashFloat32(state);
     const hashMs = performance.now() - tHash;
     present(state, N);
-    const lv = timings.map((t) => `  ${t.size}² × ${t.steps} @ ${t.cell.toFixed(1)} m  ${t.ms.toFixed(0)} ms`).join('\n');
+    const lv = timings.map((t) => t.fill
+      ? `  fill ${t.size}² × ${t.steps} it  ${t.ms.toFixed(0)} ms`
+      : `  ${t.size}² × ${t.steps} @ ${t.cell.toFixed(1)} m  ${t.ms.toFixed(0)} ms`).join('\n');
     log(`${N}² ${cfg.erode ? 'eroded' : 'noise only'} — sim ${gpuMs.toFixed(0)} ms, total ${ms.toFixed(0)} ms\n${lv}${lv ? '\n' : ''}seed ${cfg.seed}  hash ${st.hash}\nheight ${st.min.toFixed(1)} … ${st.max.toFixed(1)} m (mean ${st.mean.toFixed(1)})\nwet ${(st.wetFrac * 100).toFixed(1)}%  water max ${st.waterMax.toFixed(2)} m\n${delta ? `carve ${delta.carve.toFixed(1)} m  fill +${delta.fill.toFixed(1)} m  mean |Δ| ${delta.meanAbs.toFixed(2)} m\n` : ''}world ${cfg.worldSize} m @ ${(cfg.worldSize / N).toFixed(2)} m/texel`);
     window.__tf.stats = { ...st, delta, ms, gpuMs, hashMs, timings, size: N, seed: cfg.seed, erode: cfg.erode };
     window.__tf.bakeMs = ms;

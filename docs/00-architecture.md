@@ -72,7 +72,13 @@ Godot hosts declare identical bindings. Material map comes in CP3.
 Coarse-to-fine levels (default 3: N/4, N/2, N; steps 2400/300/100). Per level:
 
 1. `base_height` — noise height at this level's resolution (resolution independent in uv space).
-2. `level_init` — first level: state = (base, initial water, 0, rain). Later levels:
+   Coarsest level only: `fill_init` + `fill_step` (Planchon–Darboux depression fill, gather-only,
+   unique fixpoint; an atomic `changed` flag read every 64 iterations stops it early, and is a
+   termination hint only). 1000²: ~1000 iterations, ~150 ms.
+2. `level_init` — first level: depth = spill − base; terrain is raised by min(depth, fill_depth)
+   and the remainder starts as lake water at spill level, so deep basins overflow through their
+   outlet and pits shallower than fill_depth vanish (jwap's option 2; per-texel approximation of a
+   per-basin rule, which would need a second flood pass). Later levels:
    base_fine + cubic-B-spline(coarse_h − coarse_base), plus filtered water/sediment. Upsampling
    the *erosion delta* keeps the fine level's own noise; the B-spline low-passes grid-scale noise
    so it is not magnified into blocks.
@@ -98,6 +104,9 @@ Lessons from tuning (each one was a visible artifact):
 - 4-neighbour descent → axis-aligned rills at 2 m. 8 neighbours + creep.
 - bilinear level upsampling → blocky terraces. Cubic B-spline.
 - creep as a per-step texel constant → coarse levels flattened. Make it physical (κ).
+- rain/evaporation ratio is the equilibrium sheet depth on slow ground: at 0.002/0.004 (0.5 m)
+  every plain and filled basin flooded into marsh. 0.002/0.02 (0.1 m) keeps rivers connected.
+- One entry point per WGSL file, named `main`: Godot's SPIR-V path expects that.
 
 ## Params: no push constants
 

@@ -83,6 +83,95 @@
       ]
     },
     {
+      "name": "fill_init",
+      "file": "shaders/fill_init.wgsl",
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "FillParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "terrain",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "storage_texture",
+          "name": "fill_out",
+          "format": "r32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": "fill"
+    },
+    {
+      "name": "fill_step",
+      "file": "shaders/fill_step.wgsl",
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "FillParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "terrain",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "fill_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "storage_texture",
+          "name": "fill_out",
+          "format": "r32float",
+          "access": "write",
+          "dimension": "2d"
+        },
+        {
+          "binding": 4,
+          "kind": "storage_buffer",
+          "name": "changed",
+          "access": "read_write"
+        }
+      ],
+      "params": "fill"
+    },
+    {
       "name": "level_init",
       "file": "shaders/level_init.wgsl",
       "entry": "main",
@@ -130,6 +219,13 @@
           "format": "rgba32float",
           "access": "write",
           "dimension": "2d"
+        },
+        {
+          "binding": 5,
+          "kind": "texture",
+          "name": "fill",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
         }
       ],
       "params": [
@@ -163,6 +259,10 @@
         },
         {
           "name": "initial_water",
+          "type": "f32"
+        },
+        {
+          "name": "fill_depth",
           "type": "f32"
         }
       ]
@@ -389,6 +489,43 @@
         },
         {
           "name": "creep",
+          "type": "f32"
+        }
+      ]
+    },
+    "fill": {
+      "struct": "FillParams",
+      "params": [
+        {
+          "name": "size",
+          "type": "u32"
+        },
+        {
+          "name": "reserved0",
+          "type": "u32"
+        },
+        {
+          "name": "reserved1",
+          "type": "u32"
+        },
+        {
+          "name": "reserved2",
+          "type": "u32"
+        },
+        {
+          "name": "cell",
+          "type": "f32"
+        },
+        {
+          "name": "eps_slope",
+          "type": "f32"
+        },
+        {
+          "name": "big",
+          "type": "f32"
+        },
+        {
+          "name": "reserved3",
           "type": "f32"
         }
       ]

@@ -10,7 +10,7 @@ export const DEFAULT_EROSION = {
 	pipe_area: 1.0,
 	flux_damping: 0.002,
 	rain_rate: 0.002, // m/s at rain multiplier 1
-	evaporation: 0.004, // 1/s
+	evaporation: 0.02, // 1/s. rain/evap = equilibrium sheet depth on slow ground; keep it small or plains flood
 	capacity: 1.0,
 	erosion: 0.3,
 	deposition: 0.3,
@@ -31,6 +31,9 @@ export const DEFAULT_BAKE = {
 	rainVar: 0.6,
 	rainFreq: 1.5,
 	initialWater: 0.0,
+	fillDepth: 15, // m. Pits shallower than this are filled; deeper ones start as lakes at spill level
+	fillEps: 0.002, // m/m. Minimum gradient on filled flats so they drain toward the outlet
+	fillCheck: 64, // iterations between convergence checks
 	chunkSteps: 50, // steps per submit
 };
 
@@ -62,6 +65,7 @@ export class Baker {
 			const e = { binding: b.binding, visibility: GPUShaderStage.COMPUTE };
 			if (b.kind === 'uniform') e.buffer = { type: 'uniform' };
 			else if (b.kind === 'texture') e.texture = { sampleType: b.sampleType, viewDimension: b.dimension };
+			else if (b.kind === 'storage_buffer') e.buffer = { type: b.access === 'read' ? 'read-only-storage' : 'storage' };
 			else if (b.kind === 'storage_texture')
 				e.storageTexture = { access: b.access === 'write' ? 'write-only' : b.access, format: b.format, viewDimension: b.dimension };
 			else throw new Error(`${name}: binding kind ${b.kind}`);
@@ -104,7 +108,8 @@ export class Baker {
 			layout: bgl,
 			entries: k.bindings.map((b, i) => {
 				const r = resources[i];
-				return { binding: b.binding, resource: b.kind === 'uniform' ? { buffer: r } : r.createView() };
+				const isBuf = b.kind === 'uniform' || b.kind === 'storage_buffer';
+				return { binding: b.binding, resource: isBuf ? { buffer: r } : r.createView() };
 			}),
 		});
 	}
@@ -130,6 +135,50 @@ export class Baker {
 		this.device.queue.submit([enc.finish()]);
 		pb.destroy();
 		return t;
+	}
+
+	// Depression fill on a base height texture. Returns { tex, iterations, ms }: the spill surface.
+	// Runs to convergence (unique fixpoint), checking the `changed` flag every B.fillCheck iterations.
+	async fill(base, n, cell, B) {
+		const d = this.device;
+		const t0 = performance.now();
+		const W = [this.tex('fill a', n, 'r32float'), this.tex('fill b', n, 'r32float')];
+		const pb = this.params('fill_init', { size: n, reserved0: 0, reserved1: 0, reserved2: 0, cell, eps_slope: B.fillEps, big: 1e9, reserved3: 0 });
+		const flag = d.createBuffer({ size: 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+		const read = d.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+		const steps = [0, 1].map((i) => this.bind('fill_step', [pb, base, W[i], W[1 - i], flag]));
+		{
+			const enc = d.createCommandEncoder();
+			const pass = enc.beginComputePass();
+			this.dispatch(pass, 'fill_init', this.bind('fill_init', [pb, base, W[0]]), n);
+			pass.end();
+			d.queue.submit([enc.finish()]);
+		}
+		let cur = 0, iterations = 0;
+		const maxIter = 8 * n; // generous; a path to the edge can wind
+		while (iterations < maxIter) {
+			const enc = d.createCommandEncoder();
+			let pass = enc.beginComputePass();
+			for (let i = 0; i < B.fillCheck - 1; i++) { this.dispatch(pass, 'fill_step', steps[cur], n); cur = 1 - cur; }
+			pass.end();
+			enc.clearBuffer(flag);
+			pass = enc.beginComputePass();
+			this.dispatch(pass, 'fill_step', steps[cur], n);
+			cur = 1 - cur;
+			pass.end();
+			enc.copyBufferToBuffer(flag, 0, read, 0, 4);
+			d.queue.submit([enc.finish()]);
+			iterations += B.fillCheck;
+			await read.mapAsync(GPUMapMode.READ);
+			const changed = new Uint32Array(read.getMappedRange())[0];
+			read.unmap();
+			if (!changed) break;
+		}
+		W[1 - cur].destroy();
+		pb.destroy();
+		flag.destroy();
+		read.destroy();
+		return { tex: W[cur], iterations, ms: performance.now() - t0 };
 	}
 
 	// Full coarse-to-fine bake. Returns { stateTex, size, timings } with the final state texture
@@ -162,6 +211,10 @@ export class Baker {
 			const S = [this.tex(`state${li}a`, n, 'rgba32float'), this.tex(`state${li}b`, n, 'rgba32float')];
 			const F = [this.tex(`flux${li}a`, n, 'rgba32float'), this.tex(`flux${li}b`, n, 'rgba32float')];
 
+			// Depression fill on the coarsest level only; finer levels inherit it through the delta.
+			let filled = null;
+			if (!prev && B.fillDepth > 0) filled = await this.fill(base, n, cell, B);
+
 			// init
 			{
 				const pb = this.params('level_init', {
@@ -173,13 +226,19 @@ export class Baker {
 					rain_var: B.rainVar,
 					rain_freq: B.rainFreq,
 					initial_water: B.initialWater,
+					fill_depth: filled ? B.fillDepth : 0,
 				});
 				const enc = d.createCommandEncoder();
 				const pass = enc.beginComputePass();
-				this.dispatch(pass, 'level_init', this.bind('level_init', [pb, base, prev ? prev.base : dummyR, prev ? prev.state : dummy, S[0]]), n);
+				this.dispatch(pass, 'level_init', this.bind('level_init', [pb, base, prev ? prev.base : dummyR, prev ? prev.state : dummy, S[0], filled ? filled.tex : dummyR]), n);
 				pass.end();
 				d.queue.submit([enc.finish()]);
 				pb.destroy();
+			}
+			if (filled) {
+				await d.queue.onSubmittedWorkDone();
+				filled.tex.destroy();
+				timings.push({ size: n, fill: true, steps: filled.iterations, ms: filled.ms });
 			}
 			if (prev) {
 				prev.base.destroy();

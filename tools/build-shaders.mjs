@@ -122,6 +122,8 @@ for (const k of manifest.kernels) {
 	}
 
 	const storageCount = k.bindings.filter((b) => b.kind === 'storage_texture').length;
+	const bufCount = k.bindings.filter((b) => b.kind === 'storage_buffer').length;
+	if (bufCount > 4) fail(`${label}: ${bufCount} storage buffers, design limit is 4 per stage`);
 	if (storageCount > 4) fail(`${label}: ${storageCount} storage textures, WebGPU's default limit is 4 per stage`);
 
 	modules.push([k.name, code]);
