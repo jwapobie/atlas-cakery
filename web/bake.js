@@ -18,15 +18,61 @@ export const DEFAULT_EROSION = {
 	flow_exp: 0.5, // capacity ∝ slope * q^flow_exp, q = unit discharge (m²/s)
 	max_erode: 0.05, // m per step
 	max_speed: 10, // m/s
-	talus: 0.8, // tan(~39°)
+	talus: 1.0, // global multiplier on each material's talus
 	thermal_rate: 0.5,
+	strata_thickness: 40, // m per rock layer
+	loose_min: 0.3, // m of loose material before the surface counts as sediment
+	wind_angle_deg: 20, // direction the wind blows *toward*, degrees from +x
+	wind_lift: 0.01, // m lifted per wind step at full exposure
+	wind_hop: 1.5, // texels per wind step
+	wind_shelter: 1.0, // lee shelter: rise of hop*cell*this fully shelters
+	wind_abrasion: 0.004, // m of rock per wind step at full windward exposure, x material abrasion
+	wet_limit: 0.05, // m of water above which ground does not blow
 	creep_kappa: 0.3, // hillslope diffusivity, m²/s; host converts to the per-step 'creep' = kappa*dt/cell²
 };
+
+// Material table. Id 0 is loose sediment; the rest are rock picked per strata layer by weight.
+// Id 0 must have the lowest talus: the hillslope kernel uses it as a cheap lower bound.
+// Fields map to the shader record (erodibility, talus tan, wind abrasion, cumulative weight).
+export const MATERIALS = [
+	{ name: 'sediment', color: [0.70, 0.62, 0.45], erodibility: 1.0, talus: 0.6, abrasion: 0.0 },
+	{ name: 'shale', color: [0.42, 0.44, 0.47], erodibility: 0.9, talus: 0.8, abrasion: 1.0 },
+	{ name: 'sandstone', color: [0.72, 0.42, 0.26], erodibility: 0.5, talus: 1.2, abrasion: 0.8 },
+	{ name: 'limestone', color: [0.80, 0.78, 0.70], erodibility: 0.3, talus: 1.6, abrasion: 0.4 },
+	{ name: 'granite', color: [0.55, 0.50, 0.52], erodibility: 0.15, talus: 2.2, abrasion: 0.15 },
+];
+
+// Presets bundle rock weights (index-aligned with MATERIALS, sediment = 0) with erosion/bake knobs.
+export const PRESETS = {
+	alpine: {
+		rockWeights: [0, 0.2, 0.1, 0.3, 0.4],
+		erosion: { rain_rate: 0.002, wind_lift: 0.002, wind_abrasion: 0.001, strata_thickness: 60 },
+		bake: { warpAmp: 40, initialSoil: 0.4 },
+	},
+	mesa: {
+		rockWeights: [0, 0.35, 0.5, 0.15, 0],
+		erosion: { rain_rate: 0.0008, wind_lift: 0.02, wind_abrasion: 0.006, strata_thickness: 22, capacity: 1.4 },
+		bake: { warpAmp: 6, initialSoil: 0.3 },
+	},
+};
+
+export function materialTable(materials, rockWeights) {
+	const rockCount = materials.length - 1;
+	let total = 0;
+	for (let i = 1; i <= rockCount; i++) total += rockWeights[i] ?? 0;
+	const data = new Float32Array(materials.length * 4);
+	let cum = 0;
+	materials.forEach((m, i) => {
+		if (i > 0) cum += (rockWeights[i] ?? 0) / (total || 1);
+		data.set([m.erodibility, m.talus, m.abrasion, i === 0 ? 0 : cum], i * 4);
+	});
+	return { data, rockCount };
+}
 
 export const DEFAULT_BAKE = {
 	cfl: 0.7, // dt = cfl * sqrt(cell / (4 g pipe_area)); the pipe model's stability bound scales with sqrt(cell)
 	levels: 3, // coarse-to-fine: N/4, N/2, N
-	steps: [2400, 300, 100], // per level, coarse first. 4000²: ~8 s on an M4 (1.55 ns per texel-step)
+	steps: [2000, 300, 100], // per level, coarse first. 4000²: ~9.3 s on an M4 with materials + wind
 	rainBase: 1.0,
 	rainVar: 0.6,
 	rainFreq: 1.5,
@@ -35,6 +81,10 @@ export const DEFAULT_BAKE = {
 	fillEps: 0.002, // m/m. Minimum gradient on filled flats so they drain toward the outlet
 	fillCheck: 64, // iterations between convergence checks
 	chunkSteps: 50, // steps per submit
+	windEvery: 8, // hydraulic steps per wind step
+	initialSoil: 1.0, // m of loose material everywhere at the start
+	warpAmp: 25, // m of strata bending
+	warpFreq: 3.0,
 };
 
 const usageTex = () =>
@@ -181,14 +231,19 @@ export class Baker {
 		return { tex: W[cur], iterations, ms: performance.now() - t0 };
 	}
 
-	// Full coarse-to-fine bake. Returns { stateTex, size, timings } with the final state texture
-	// (height, water, sediment, rain) left on the GPU; the caller reads it back or keeps it.
+	// Full coarse-to-fine bake. Returns { stateTex, matTex, size, timings, gpuMs }: the final
+	// state (height, water, sediment, loose depth) as rgba32float and the material cache as
+	// rgba8unorm, both left on the GPU for the caller to read back or keep.
 	async bake(cfg, onProgress = () => {}) {
 		const d = this.device;
 		const N = cfg.size;
 		const B = { ...DEFAULT_BAKE, ...(cfg.bake ?? {}) };
 		const E = { ...DEFAULT_EROSION, ...(cfg.erosion ?? {}) };
 		const noise = cfg.noise;
+		const mats = materialTable(cfg.materials ?? MATERIALS, cfg.rockWeights ?? PRESETS.alpine.rockWeights);
+		const matsBuf = d.createBuffer({ label: 'materials', size: mats.data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+		d.queue.writeBuffer(matsBuf, 0, mats.data);
+		const windAng = ((E.wind_angle_deg ?? 0) * Math.PI) / 180;
 
 		const levels = [];
 		for (let i = B.levels - 1; i >= 0; i--) levels.push(Math.max(32, Math.round(N / 2 ** i)));
@@ -200,6 +255,8 @@ export class Baker {
 		const timings = [];
 		let prev = null; // { base, state, size }
 		let done = 0;
+		let ground = null;
+		let lastParams = null;
 		const t0 = performance.now();
 
 		for (let li = 0; li < levels.length; li++) {
@@ -210,6 +267,9 @@ export class Baker {
 			const base = this.baseHeight(n, noise);
 			const S = [this.tex(`state${li}a`, n, 'rgba32float'), this.tex(`state${li}b`, n, 'rgba32float')];
 			const F = [this.tex(`flux${li}a`, n, 'rgba32float'), this.tex(`flux${li}b`, n, 'rgba32float')];
+			const lift = this.tex(`lift${li}`, n, 'rg32float');
+			if (ground) ground.destroy();
+			ground = this.tex(`ground${li}`, n, 'rg32float');
 
 			// Depression fill on the coarsest level only; finer levels inherit it through the delta.
 			let filled = null;
@@ -227,10 +287,14 @@ export class Baker {
 					rain_freq: B.rainFreq,
 					initial_water: B.initialWater,
 					fill_depth: filled ? B.fillDepth : 0,
+					initial_soil: B.initialSoil,
+					warp_amp: B.warpAmp,
+					warp_freq: B.warpFreq,
+					reserved: 0,
 				});
 				const enc = d.createCommandEncoder();
 				const pass = enc.beginComputePass();
-				this.dispatch(pass, 'level_init', this.bind('level_init', [pb, base, prev ? prev.base : dummyR, prev ? prev.state : dummy, S[0], filled ? filled.tex : dummyR]), n);
+				this.dispatch(pass, 'level_init', this.bind('level_init', [pb, base, prev ? prev.base : dummyR, prev ? prev.state : dummy, S[0], filled ? filled.tex : dummyR, ground]), n);
 				pass.end();
 				d.queue.submit([enc.finish()]);
 				pb.destroy();
@@ -246,25 +310,42 @@ export class Baker {
 			}
 
 			const creep = Math.min(0.24, E.creep_kappa * dt / (cell * cell));
-			const ep = this.params('erode_flux', { size: n, seed: noise.seed, flags: 0, reserved: 0, cell, dt, ...E, creep });
-			// Two state writes per step (water, advect), so the state ends where it started; flux
-			// alternates. Bind groups for both flux parities: F[b] -> F[1-b].
-			const groups = [0, 1].map((b) => ({
-				flux: this.bind('erode_flux', [ep, S[0], F[b], F[1 - b]]),
-				water: this.bind('erode_water', [ep, S[0], F[1 - b], S[1]]),
-				advect: this.bind('erode_advect', [ep, S[1], F[1 - b], S[0]]),
+			const ep = this.params('erode_flux', {
+				size: n, seed: noise.seed, flags: 0, rock_count: mats.rockCount, cell, dt, ...E, creep,
+				wind_dir_x: Math.cos(windAng), wind_dir_y: Math.sin(windAng),
+			});
+			if (lastParams) lastParams.destroy();
+			lastParams = ep;
+			// Hydraulic step: two state writes (water, advect), so the state ends where it started.
+			// Wind step: two passes, one state write, so it flips the state parity `a`.
+			// Bind groups for both state parities a and both flux parities b (F[b] -> F[1-b]).
+			const hyd = [0, 1].map((a) => [0, 1].map((b) => ({
+				flux: this.bind('erode_flux', [ep, S[a], F[b], F[1 - b]]),
+				water: this.bind('erode_water', [ep, S[a], F[1 - b], ground, matsBuf, S[1 - a]]),
+				advect: this.bind('erode_advect', [ep, S[1 - a], F[1 - b], ground, matsBuf, S[a]]),
+			})));
+			const wind = [0, 1].map((a) => ({
+				lift: this.bind('wind_lift', [ep, S[a], ground, matsBuf, lift]),
+				settle: this.bind('wind_settle', [ep, S[a], lift, S[1 - a]]),
 			}));
-			let b = 0;
+			const windOn = B.windEvery > 0 && E.wind_lift > 0;
+			let a = 0, b = 0, windSteps = 0;
 			for (let s = 0; s < steps[li]; ) {
 				const chunk = Math.min(B.chunkSteps, steps[li] - s);
 				const enc = d.createCommandEncoder();
 				const pass = enc.beginComputePass();
 				for (let c = 0; c < chunk; c++) {
-					const g = groups[b];
+					const g = hyd[a][b];
 					this.dispatch(pass, 'erode_flux', g.flux, n);
 					this.dispatch(pass, 'erode_water', g.water, n);
 					this.dispatch(pass, 'erode_advect', g.advect, n);
 					b = 1 - b;
+					if (windOn && (s + c + 1) % B.windEvery === 0) {
+						this.dispatch(pass, 'wind_lift', wind[a].lift, n);
+						this.dispatch(pass, 'wind_settle', wind[a].settle, n);
+						a = 1 - a;
+						windSteps++;
+					}
 				}
 				pass.end();
 				d.queue.submit([enc.finish()]);
@@ -273,35 +354,50 @@ export class Baker {
 				done += chunk;
 				onProgress({ level: li, size: n, step: s, steps: steps[li], done, totalSteps });
 			}
-			ep.destroy();
 			F[0].destroy();
 			F[1].destroy();
-			S[1].destroy();
-			timings.push({ size: n, steps: steps[li], cell, dt, creep, ms: performance.now() - tl });
-			prev = { base, state: S[0], size: n };
+			S[1 - a].destroy();
+			lift.destroy();
+			timings.push({ size: n, steps: steps[li], windSteps, cell, dt, creep, ms: performance.now() - tl });
+			prev = { base, state: S[a], size: n };
+		}
+
+		// Material cache from the final state.
+		const matTex = this.device.createTexture({ label: 'material', size: [N, N], format: 'rgba8unorm', usage: usageTex() });
+		{
+			const enc = d.createCommandEncoder();
+			const pass = enc.beginComputePass();
+			this.dispatch(pass, 'derive_material', this.bind('derive_material', [lastParams, prev.state, ground, matsBuf, matTex]), N);
+			pass.end();
+			d.queue.submit([enc.finish()]);
 		}
 
 		await d.queue.onSubmittedWorkDone();
+		lastParams.destroy();
+		ground.destroy();
+		matsBuf.destroy();
 		dummy.destroy();
 		dummyR.destroy();
 		prev.base.destroy();
-		return { stateTex: prev.state, size: N, timings, gpuMs: performance.now() - t0 };
+		return { stateTex: prev.state, matTex, size: N, timings, gpuMs: performance.now() - t0 };
 	}
 
-	// Read an rgba32float or r32float texture back to a compact Float32Array.
-	async readback(tex, size, channels) {
+	// Read a texture back to a compact typed array. channels = components per texel;
+	// bytes = bytes per component (4 for *32float, 1 for rgba8unorm).
+	async readback(tex, size, channels, bytes = 4) {
 		const d = this.device;
-		const bpt = 4 * channels;
+		const bpt = bytes * channels;
 		const paddedRow = Math.ceil((size * bpt) / 256) * 256;
 		const buf = d.createBuffer({ size: paddedRow * size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
 		const enc = d.createCommandEncoder();
 		enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: paddedRow, rowsPerImage: size }, [size, size, 1]);
 		d.queue.submit([enc.finish()]);
 		await buf.mapAsync(GPUMapMode.READ);
-		const src = new Float32Array(buf.getMappedRange());
-		const stride = paddedRow / 4;
+		const T = bytes === 1 ? Uint8Array : Float32Array;
+		const src = new T(buf.getMappedRange());
+		const stride = paddedRow / bytes;
 		const rowLen = size * channels;
-		const out = new Float32Array(size * rowLen);
+		const out = new T(size * rowLen);
 		for (let y = 0; y < size; y++) out.set(src.subarray(y * stride, y * stride + rowLen), y * rowLen);
 		buf.unmap();
 		buf.destroy();

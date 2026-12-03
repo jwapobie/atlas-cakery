@@ -108,6 +108,30 @@ Lessons from tuning (each one was a visible artifact):
   every plain and filled basin flooded into marsh. 0.002/0.02 (0.1 m) keeps rivers connected.
 - One entry point per WGSL file, named `main`: Godot's SPIR-V path expects that.
 
+## Materials and wind — as built in CP3
+
+- `state` = (height, water, sediment, **loose depth L**); bedrock = h − L. Static per level:
+  `ground` (`rg32float`) = (rain multiplier, strata warp), written by `level_init`.
+- Material table: read-only storage buffer `array<vec4f>` = (erodibility, talus tan, wind abrasion,
+  cumulative rock pick weight). Id 0 = loose sediment and must have the lowest talus (the
+  hillslope kernel uses it as a cheap reject bound). Ids 1..R = rock.
+- Rock at a texel = strata(bedrock z + warp): layer = floor(z′ / strata_thickness), hashed with
+  the seed, picked by cumulative weight. Cutting down exposes different layers; no 3D volume stored.
+  Surface material = loose if L > loose_min, else that rock.
+- Hydraulic erosion × erodibility; takes L first; deposition adds to L. Talus pair angle = the
+  higher texel's material talus × `talus` (antisymmetric, so still conservative). Slumped/crept
+  material lands as loose.
+- Wind every `windEvery` (8) hydraulic steps: `wind_lift` (dry ground; exposure from windward
+  slope, lee shelter from one upwind height sample; lifts L, abrades exposed rock) → `rg32float`
+  lift; `wind_settle` lands it `wind_hop` texels downwind via a bilinear gather. Wind flips the
+  state parity, so the host keeps bind groups for both parities.
+- `derive_material` → `rgba8unorm` material cache: (id, L/8 m, water/4 m, 1). This is the cache
+  the realtime layers and renderers read.
+- Presets (`web/bake.js` `PRESETS`): alpine (granite/limestone, wet, calm) and mesa (sandstone/
+  shale, thin strata, dry, windy).
+- Cost: strata lookups add ~12%, wind ~2.5%. Coarse steps cut 2400 → 2000 to hold the budget:
+  4000² = 9.15 s sim on an M4.
+
 ## Params: no push constants
 
 Every kernel takes one `var<uniform> P` at `@group(0) @binding(0)`, flat scalars only (no nested

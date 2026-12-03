@@ -3,16 +3,21 @@
 //   w' = w + dt * (inflow - outflow) / l^2
 //   C  = capacity * max(sin(slope), min_slope) * q^flow_exp     (stream power; q = |flow| / l,
 //        unit discharge in m^2/s, so thin sheet flow carries little and channels carry a lot)
-//   C > s: erode  min(erosion * (C - s), max_erode) into suspension
-//   C < s: deposit deposition * (s - C)
+//   C > s: erode  min(erosion * erodibility(surface) * (C - s), max_erode) into suspension;
+//          loose material goes first
+//   C < s: deposit deposition * (s - C) as loose material
 // Rain is added after the update so it enters the flux on the next step.
+//#include "common/noise.wgsl"
 //#include "common/grid.wgsl"
 //#include "common/erosion_params.wgsl"
+//#include "common/material.wgsl"
 //#include "common/pipes.wgsl"
 
 @group(0) @binding(1) var state_in: texture_2d<f32>;
 @group(0) @binding(2) var flux: texture_2d<f32>;
-@group(0) @binding(3) var state_out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(3) var ground: texture_2d<f32>;
+@group(0) @binding(4) var<storage, read> MATS: array<vec4<f32>>;
+@group(0) @binding(5) var state_out: texture_storage_2d<rgba32float, write>;
 
 fn height_at(q: vec2<i32>, n: i32) -> f32 {
     return textureLoad(state_in, clamp_grid(q, n), 0).x;
@@ -61,18 +66,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let cap = P.capacity * max(sin_slope, P.min_slope) * pow(q, P.flow_exp);
 
+    let gd = textureLoad(ground, p, 0);
     var h = s.x;
     var sed = s.z;
+    var loose = s.w;
     if (cap > sed) {
-        let amt = min(min(P.erosion * (cap - sed), P.max_erode), floor_room);
+        let k = MATS[surface_material(h, loose, gd.y)].x;
+        let amt = min(min(P.erosion * k * (cap - sed), P.max_erode), floor_room);
         h = h - amt;
         sed = sed + amt;
+        loose = max(loose - amt, 0.0);
     } else {
         let amt = P.deposition * (sed - cap);
         h = h + amt;
         sed = sed - amt;
+        loose = loose + amt;
     }
 
-    let w2 = w1 + P.rain_rate * s.w * P.dt;
-    textureStore(state_out, p, vec4<f32>(h, w2, sed, s.w));
+    let w2 = w1 + P.rain_rate * gd.x * P.dt;
+    textureStore(state_out, p, vec4<f32>(h, w2, sed, loose));
 }

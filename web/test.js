@@ -56,8 +56,21 @@ const ok = (cond, msg, extra = '') => {
   const e1b = await bake({ size: 512, seed: 1337, erode: true });
   ok(e1b.stateHash === e1.stateHash, 'erosion: same seed is deterministic (full state)', `${e1.stateHash} vs ${e1b.stateHash}`);
 
+  // ---- materials + presets
+  const alp = await bake({ size: 512, seed: 1337, erode: true, preset: 'alpine' });
+  const mes = await bake({ size: 512, seed: 1337, erode: true, preset: 'mesa' });
+  const rocks = (m) => m.matFrac.slice(1).filter((f) => f > 0.005).length;
+  ok(alp.matFrac && Math.abs(alp.matFrac.reduce((a, b) => a + b, 0) - 1) < 1e-3, 'materials: cache covers every texel', JSON.stringify(alp.matFrac.map((f) => +f.toFixed(3))));
+  ok(rocks(alp) >= 2 && rocks(mes) >= 2, 'materials: several rock types exposed', `alpine ${rocks(alp)}, mesa ${rocks(mes)}`);
+  ok(alp.matFrac[4] > 0.01 && mes.matFrac[4] === 0, 'presets: granite in alpine only', `alpine ${alp.matFrac[4].toFixed(3)}, mesa ${mes.matFrac[4]}`);
+  ok(alp.hash !== mes.hash, 'presets: produce different terrain');
+  const mes2 = await bake({ size: 512, seed: 1337, erode: true, preset: 'mesa' });
+  ok(mes2.stateHash === mes.stateHash && mes2.matHash === mes.matHash, 'wind + materials: deterministic', `${mes.stateHash}/${mes.matHash}`);
+  const calm = await bake({ size: 512, seed: 1337, erode: true, preset: 'mesa', windMul: 0 });
+  ok(calm.stateHash !== mes.stateHash, 'wind: changes the result');
+
   if (BIG) {
-    const b = await bake({ size: 4000, seed: 1337, erode: true });
+    const b = await bake({ size: 4000, seed: 1337, erode: true, preset: 'alpine' });
     console.log('  4000² levels', b.timings.map((t) => `${t.size}²×${t.steps}=${t.ms.toFixed(0)}ms`).join('  '));
     ok(b.bad === 0, '4000²: no NaN/Inf');
     ok(b.gpuMs < 10000, '4000²: sim under 10 s', `${(b.gpuMs / 1000).toFixed(2)} s sim, ${(b.ms / 1000).toFixed(2)} s incl. readback`);

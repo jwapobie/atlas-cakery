@@ -1,4 +1,4 @@
-// One parameter block shared by every per-step bake kernel (erode_*).
+// One parameter block shared by every per-step bake kernel (erode_*, wind_*, derive_material).
 // Field order must match manifest.json paramSets.erosion; tools/build-shaders.mjs checks it.
 // Units: metres, seconds. Constant for a whole level, so the host uploads it once per level.
 
@@ -6,7 +6,7 @@ struct ErosionParams {
     size: u32,
     seed: u32,
     flags: u32,
-    reserved: u32,
+    rock_count: u32,
     cell: f32,
     dt: f32,
     gravity: f32,
@@ -24,6 +24,15 @@ struct ErosionParams {
     talus: f32,
     thermal_rate: f32,
     creep: f32,
+    strata_thickness: f32,
+    loose_min: f32,
+    wind_dir_x: f32,
+    wind_dir_y: f32,
+    wind_lift: f32,
+    wind_hop: f32,
+    wind_shelter: f32,
+    wind_abrasion: f32,
+    wet_limit: f32,
 };
 
 @group(0) @binding(0) var<uniform> P: ErosionParams;

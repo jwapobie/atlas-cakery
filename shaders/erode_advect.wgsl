@@ -7,14 +7,18 @@
 //
 // Semi-Lagrangian: each texel looks back along its own velocity by dt and bilinearly samples
 // the sediment there. Gather-only. The backtrace is clamped to one texel so it stays local.
+//#include "common/noise.wgsl"
 //#include "common/grid.wgsl"
 //#include "common/erosion_params.wgsl"
+//#include "common/material.wgsl"
 //#include "common/pipes.wgsl"
 //#include "common/thermal.wgsl"
 
 @group(0) @binding(1) var state_in: texture_2d<f32>;
 @group(0) @binding(2) var flux: texture_2d<f32>;
-@group(0) @binding(3) var state_out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(3) var ground: texture_2d<f32>;
+@group(0) @binding(4) var<storage, read> MATS: array<vec4<f32>>;
+@group(0) @binding(5) var state_out: texture_storage_2d<rgba32float, write>;
 
 fn sed_at(q: vec2<i32>, n: i32) -> f32 {
     return textureLoad(state_in, clamp_grid(q, n), 0).z;
@@ -46,6 +50,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sed = mix(mix(s00, s10, a.x), mix(s01, s11, a.x), a.y);
 
     let w = s.y * max(1.0 - P.evaporation * P.dt, 0.0);
-    let h = s.x + hillslope_dh(state_in, p, n, s.x);
-    textureStore(state_out, p, vec4<f32>(h, w, sed, s.w));
+    let hs = hillslope(state_in, ground, p, n, s.x, s.w, textureLoad(ground, p, 0).y);
+    textureStore(state_out, p, vec4<f32>(s.x + hs.x, w, sed, max(s.w + hs.y, 0.0)));
 }

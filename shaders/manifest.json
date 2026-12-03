@@ -226,6 +226,14 @@
           "name": "fill",
           "sampleType": "unfilterable-float",
           "dimension": "2d"
+        },
+        {
+          "binding": 6,
+          "kind": "storage_texture",
+          "name": "ground_out",
+          "format": "rg32float",
+          "access": "write",
+          "dimension": "2d"
         }
       ],
       "params": [
@@ -263,6 +271,22 @@
         },
         {
           "name": "fill_depth",
+          "type": "f32"
+        },
+        {
+          "name": "initial_soil",
+          "type": "f32"
+        },
+        {
+          "name": "warp_amp",
+          "type": "f32"
+        },
+        {
+          "name": "warp_freq",
+          "type": "f32"
+        },
+        {
+          "name": "reserved",
           "type": "f32"
         }
       ]
@@ -348,6 +372,19 @@
         },
         {
           "binding": 3,
+          "kind": "texture",
+          "name": "ground",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 4,
+          "kind": "storage_buffer",
+          "name": "MATS",
+          "access": "read"
+        },
+        {
+          "binding": 5,
           "kind": "storage_texture",
           "name": "state_out",
           "format": "rgba32float",
@@ -393,9 +430,169 @@
         },
         {
           "binding": 3,
+          "kind": "texture",
+          "name": "ground",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 4,
+          "kind": "storage_buffer",
+          "name": "MATS",
+          "access": "read"
+        },
+        {
+          "binding": 5,
           "kind": "storage_texture",
           "name": "state_out",
           "format": "rgba32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": "erosion"
+    },
+    {
+      "name": "wind_lift",
+      "file": "shaders/wind_lift.wgsl",
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "ErosionParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "state_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "ground",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "storage_buffer",
+          "name": "MATS",
+          "access": "read"
+        },
+        {
+          "binding": 4,
+          "kind": "storage_texture",
+          "name": "lift_out",
+          "format": "rg32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": "erosion"
+    },
+    {
+      "name": "wind_settle",
+      "file": "shaders/wind_settle.wgsl",
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "ErosionParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "state_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "lift",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "storage_texture",
+          "name": "state_out",
+          "format": "rgba32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": "erosion"
+    },
+    {
+      "name": "derive_material",
+      "file": "shaders/derive_material.wgsl",
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "ErosionParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "state_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "ground",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "storage_buffer",
+          "name": "MATS",
+          "access": "read"
+        },
+        {
+          "binding": 4,
+          "kind": "storage_texture",
+          "name": "mat_out",
+          "format": "rgba8unorm",
           "access": "write",
           "dimension": "2d"
         }
@@ -420,7 +617,7 @@
           "type": "u32"
         },
         {
-          "name": "reserved",
+          "name": "rock_count",
           "type": "u32"
         },
         {
@@ -489,6 +686,42 @@
         },
         {
           "name": "creep",
+          "type": "f32"
+        },
+        {
+          "name": "strata_thickness",
+          "type": "f32"
+        },
+        {
+          "name": "loose_min",
+          "type": "f32"
+        },
+        {
+          "name": "wind_dir_x",
+          "type": "f32"
+        },
+        {
+          "name": "wind_dir_y",
+          "type": "f32"
+        },
+        {
+          "name": "wind_lift",
+          "type": "f32"
+        },
+        {
+          "name": "wind_hop",
+          "type": "f32"
+        },
+        {
+          "name": "wind_shelter",
+          "type": "f32"
+        },
+        {
+          "name": "wind_abrasion",
+          "type": "f32"
+        },
+        {
+          "name": "wet_limit",
           "type": "f32"
         }
       ]

@@ -1,9 +1,10 @@
 // Builds the sim state for one level of the coarse-to-fine bake.
 //
 //   first level (P.first == 1): state = (base height raised toward the spill surface, lake water,
-//                               0 sediment, rain multiplier); see the depression note below
+//                               0 sediment, loose depth); see the depression note below
+//   every level: ground = (rain multiplier, strata warp), static for the level
 //   later levels:               state = base_fine + bilinear(coarse_h - coarse_base),
-//                                       bilinear coarse water and sediment, fresh rain multiplier
+//                                       B-spline coarse water, sediment, loose depth
 //
 // Upsampling the coarse *erosion delta* (not the coarse height) keeps the fine level's own
 // high-frequency noise while inheriting the drainage the coarse levels carved.
@@ -124,6 +125,10 @@ struct LevelInitParams {
     rain_freq: f32,
     initial_water: f32,
     fill_depth: f32,
+    initial_soil: f32,
+    warp_amp: f32,
+    warp_freq: f32,
+    reserved: f32,
 };
 
 @group(0) @binding(0) var<uniform> P: LevelInitParams;
@@ -132,6 +137,7 @@ struct LevelInitParams {
 @group(0) @binding(3) var state_coarse: texture_2d<f32>;
 @group(0) @binding(4) var state_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(5) var fill: texture_2d<f32>; // spill surface, first level only
+@group(0) @binding(6) var ground_out: texture_storage_2d<rg32float, write>; // (rain mult, strata warp)
 
 // Bilinear fetch at a continuous texel coordinate (texel centres at integer + 0.5), clamped.
 fn bilerp(t: texture_2d<f32>, pos: vec2<f32>, n: i32) -> vec4<f32> {
@@ -160,7 +166,7 @@ fn bspline_w(t: f32) -> vec4<f32> {
 }
 
 // B-spline-filtered (coarse state - coarse base, i.e. the erosion delta) in .x, and filtered
-// water/sediment in .y/.z.
+// water/sediment/loose depth in .y/.z/.w.
 fn bspline_delta(pos: vec2<f32>, n: i32) -> vec4<f32> {
     let q = pos - vec2<f32>(0.5);
     let f = floor(q);
@@ -174,7 +180,7 @@ fn bspline_delta(pos: vec2<f32>, n: i32) -> vec4<f32> {
             let c = clamp_grid(i + vec2<i32>(x - 1, y - 1), n);
             let s = textureLoad(state_coarse, c, 0);
             let b = textureLoad(base_coarse, c, 0).x;
-            acc = acc + (wx[x] * wy[y]) * vec4<f32>(s.x - b, s.y, s.z, 0.0);
+            acc = acc + (wx[x] * wy[y]) * vec4<f32>(s.x - b, s.y, s.z, s.w);
         }
     }
     return acc;
@@ -195,6 +201,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rain = clamp(P.rain_base + P.rain_var * rn, 0.05, 4.0);
 
     let hb = textureLoad(base_fine, p, 0).x;
+    // Strata warp: bends the horizontal rock layers so outcrops are not contour lines.
+    let warp = P.warp_amp * fbm2(uv * P.warp_freq, P.seed + 7177u, 3u, 2.0, 0.5);
+    textureStore(ground_out, p, vec4<f32>(rain, warp, 0.0, 0.0));
 
     if (P.first == 1u) {
         // Depression handling: raise every pit floor by up to fill_depth toward the spill
@@ -203,7 +212,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // the river. Pits shallower than fill_depth vanish.
         let depth = max(textureLoad(fill, p, 0).x - hb, 0.0);
         let raise = min(depth, P.fill_depth);
-        textureStore(state_out, p, vec4<f32>(hb + raise, depth - raise + P.initial_water, 0.0, rain));
+        // Filled pits are sediment, so the raise counts as loose material.
+        textureStore(state_out, p, vec4<f32>(hb + raise, depth - raise + P.initial_water, 0.0, P.initial_soil + raise));
         return;
     }
 
@@ -211,5 +221,5 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cpos = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * (f32(P.coarse_size) / f32(P.size));
     let cs = bspline_delta(cpos, nc);
     let h = hb + cs.x;
-    textureStore(state_out, p, vec4<f32>(h, max(cs.y, 0.0), max(cs.z, 0.0), rain));
+    textureStore(state_out, p, vec4<f32>(h, max(cs.y, 0.0), max(cs.z, 0.0), max(cs.w, 0.0)));
 }

@@ -161,3 +161,50 @@ pick defaults (virtual pipes, 2048² tiles with an 8-texel halo) and document th
 **Open** — big filled bowls still read as braided wetland at 4000². The real fix is base noise with
 large-scale drainage (e.g. a tilted/ridged continent mask), which is also what CP3's material +
 rain seeding touches.
+
+---
+
+## 2026-12-03 14:3x EST — CP3 started: materials + wind (jwap: continent mask later, continue)
+
+**Design** (for resume):
+- `state` channels become (height, water, sediment, **loose depth L**). Bedrock = h − L.
+  Rain moves to a new static per-level `rg32float` texture `ground` = (rain mult, strata warp),
+  written by `level_init` (2nd storage slot) and only read afterwards.
+- Materials = storage buffer `array<vec4f>`: (erodibility, talus, wind abrasion, cumulative pick
+  weight). id 0 = loose sediment; 1..R = rock types. Rock at a texel = strata(bedrock z + warp):
+  layer = floor(z'/strata_thickness), hashed and picked by cumulative weight. So erosion exposes
+  different rock as it cuts down, without storing a 3D volume. Surface material = 0 if L > loose_min.
+- Hydraulic: erosion rate × erodibility(surface material); erosion takes L first; deposition adds
+  to L. Talus pair angle = talus of the higher texel's material (keeps the exchange antisymmetric).
+  Gains go to L, losses come out of L first.
+- Wind every `wind_every` steps, 2 passes: `wind_lift` (dry ground only; exposure from windward
+  slope, shelter from an upwind height sample; lifts L, abrades exposed rock by its abrasion)
+  → `rg32float` lift; `wind_settle` (h, L lose own lift, gain bilinear lift from `hop` texels
+  upwind). Gather-only, mass-conserving away from edges.
+- `derive_material` → `rgba8unorm` material cache (id, loose depth, water); display colours from it.
+- Presets "alpine" vs "mesa" via material weights, rain, wind.
+- Budget watch: 8.55 s now; wind every 8 steps should cost ~+8%.
+
+---
+
+## 2026-12-03 14:5x EST — CP3: materials + wind done
+
+**Done** — as designed in the CP3-start entry. New kernels `wind_lift`, `wind_settle`,
+`derive_material`; `common/material.wgsl`; hillslope now material-aware and tracks loose depth.
+Demo: preset dropdown (alpine/mesa), wind direction + strength, material colours from the cache,
+material % in stats. Test covers material coverage, presets, wind determinism, wind effect.
+
+**Verified** (`node web/test.js --big`, all green, M4)
+- 512²: alpine exposes shale/limestone/granite, mesa shale/sandstone/limestone (no granite).
+- Same seed → identical state and material hashes with wind on. Wind off → different state.
+- 4000² alpine: 9.15 s sim / 9.27 s with readback (coarse steps 2400 → 2000 to pay for the
+  ~12% strata-lookup cost; wind itself ~2.5%).
+
+**Known / for jwap**
+- Sediment covers ~45–65% of the surface: initial soil + deposition. Rock shows on steep ground
+  and in cut channels. Taste knob: `initialSoil`, `loose_min`.
+- The "mesa" preset is a material/climate preset, not real mesa landforms: the base noise has no
+  plateaus. Caprock-over-soft-layer mesas would need the continent/terrace base work (deferred).
+- Budget headroom on the M4 is now ~0.8 s.
+
+**Next** — CP4: Godot addon skeleton + parity test.

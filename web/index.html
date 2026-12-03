@@ -48,10 +48,14 @@
   <div class="row"><label>ridge</label><input id="ridge" type="range" min="0" max="1" step="0.01" value="0.55"><span class="val" id="ridgev">0.55</span></div>
   <div class="row"><label>warp</label><input id="warp" type="range" min="0" max="1.2" step="0.02" value="0.35"><span class="val" id="warpv">0.35</span></div>
   <div class="row"><label>octaves</label><input id="oct" type="range" min="1" max="10" step="1" value="6"><span class="val" id="octv">6</span></div>
+  <div class="row"><label>preset</label>
+    <select id="preset"><option value="alpine" selected>alpine</option><option value="mesa">mesa</option></select></div>
+  <div class="row"><label>wind dir °</label><input id="wdir" type="range" min="0" max="355" step="5" value="20"><span class="val" id="wdirv">20</span></div>
+  <div class="row"><label>wind ×</label><input id="wmul" type="range" min="0" max="4" step="0.25" value="1"><span class="val" id="wmulv">1</span></div>
   <div class="row"><label>erosion</label><input id="ero" type="checkbox" checked><span class="val"></span></div>
   <div class="row"><label>sim steps ×</label><input id="stepx" type="range" min="0.25" max="4" step="0.25" value="1"><span class="val" id="stepxv">1</span></div>
   <div class="row"><label>rain</label><input id="rain" type="range" min="0.0005" max="0.008" step="0.0005" value="0.002"><span class="val" id="rainv">0.002</span></div>
-  <div class="row"><label>capacity</label><input id="cap" type="range" min="0.05" max="3" step="0.05" value="1"><span class="val" id="capv">1</span></div>
+  <div class="row"><label>capacity ×</label><input id="cap" type="range" min="0.1" max="3" step="0.1" value="1"><span class="val" id="capv">1</span></div>
   <div class="row"><label>thermal</label><input id="therm" type="range" min="0" max="1" step="0.05" value="0.5"><span class="val" id="thermv">0.5</span></div>
   <div class="row"><label>pit fill m</label><input id="filld" type="range" min="0" max="60" step="1" value="15"><span class="val" id="filldv">15</span></div>
   <div class="row"><label>show water</label><input id="showw" type="checkbox" checked><span class="val"></span></div>
@@ -74,7 +78,7 @@
 import * as THREE from 'three/webgpu';
 import { Fn, uv, positionLocal, vec3, ivec2, vec2, float, texture, uniform, normalize, clamp, round, mix, smoothstep } from 'three/tsl';
 import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/controls/OrbitControls.js';
-import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION } from './bake.js';
+import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION, MATERIALS, PRESETS } from './bake.js';
 
 const $ = (id) => document.getElementById(id);
 const statsEl = $('stats');
@@ -101,9 +105,12 @@ const cfg = {
   steps: null,          // explicit per-level steps override (tests)
   levels: null,         // explicit level count override (tests)
   rain: DEFAULT_EROSION.rain_rate,
-  capacity: DEFAULT_EROSION.capacity,
+  capacity: 1, // multiplier on the preset's capacity
   thermal: DEFAULT_EROSION.thermal_rate,
   fillDepth: DEFAULT_BAKE.fillDepth,
+  preset: 'alpine',
+  windDir: 20,
+  windMul: 1,
   showWater: true,
 };
 
@@ -146,17 +153,30 @@ function stats(state, N) {
 async function bake(c) {
   const N = c.size;
   const t0 = performance.now();
-  let stateTex, timings = [], gpuMs = 0;
+  let stateTex, matTex, timings = [], gpuMs = 0;
   if (c.erode) {
     const steps = (c.steps ?? DEFAULT_BAKE.steps).map((s) => Math.max(1, Math.round(s * c.stepScale)));
+    const pre = PRESETS[c.preset] ?? PRESETS.alpine;
+    const pe = { ...DEFAULT_EROSION, ...pre.erosion };
     const r = await baker.bake({
       size: N,
       worldSize: c.worldSize,
       noise: noiseParams(c),
-      bake: { steps, levels: c.levels ?? DEFAULT_BAKE.levels, fillDepth: c.fillDepth, ...(c.bakeX ?? {}) },
-      erosion: { rain_rate: c.rain, capacity: c.capacity, thermal_rate: c.thermal, ...(c.erosionX ?? {}) },
+      materials: MATERIALS,
+      rockWeights: pre.rockWeights,
+      bake: { steps, levels: c.levels ?? DEFAULT_BAKE.levels, fillDepth: c.fillDepth, ...pre.bake, ...(c.bakeX ?? {}) },
+      erosion: {
+        ...pe,
+        rain_rate: pe.rain_rate * (c.rain / DEFAULT_EROSION.rain_rate),
+        capacity: pe.capacity * c.capacity,
+        thermal_rate: c.thermal,
+        wind_angle_deg: c.windDir,
+        wind_lift: pe.wind_lift * c.windMul,
+        wind_abrasion: pe.wind_abrasion * c.windMul,
+        ...(c.erosionX ?? {}),
+      },
     }, (p) => log(`baking ${N}²  level ${p.level} (${p.size}²)  step ${p.step}/${p.steps}  total ${p.done}/${p.totalSteps}`));
-    stateTex = r.stateTex; timings = r.timings; gpuMs = r.gpuMs;
+    stateTex = r.stateTex; timings = r.timings; gpuMs = r.gpuMs; matTex = r.matTex;
   } else {
     // Noise only: wrap the base height as a state-shaped array.
     const base = baker.baseHeight(N, noiseParams(c));
@@ -166,10 +186,12 @@ async function bake(c) {
     base.destroy();
     const state = new Float32Array(N * N * 4);
     for (let i = 0; i < N * N; i++) state[i * 4] = h[i];
-    return { state, timings, gpuMs, ms: performance.now() - t0 };
+    return { state, mat: null, timings, gpuMs, ms: performance.now() - t0 };
   }
   const state = await baker.readback(stateTex, N, 4);
+  const mat = await baker.readback(matTex, N, 4, 1);
   stateTex.destroy();
+  matTex.destroy();
   const ms = performance.now() - t0;
   // Erosion delta vs the un-eroded base at the same resolution (diagnostic only).
   const base = baker.baseHeight(N, noiseParams(c));
@@ -182,7 +204,9 @@ async function bake(c) {
     if (d > fill) fill = d;
     abs += Math.abs(d);
   }
-  return { state, timings, gpuMs, ms, delta: { carve, fill, meanAbs: abs / (N * N) } };
+  const matFrac = new Array(MATERIALS.length).fill(0);
+  for (let i = 0; i < N * N; i++) matFrac[mat[i * 4]] = (matFrac[mat[i * 4]] ?? 0) + 1 / (N * N);
+  return { state, mat, timings, gpuMs, ms, delta: { carve, fill, meanAbs: abs / (N * N) }, matFrac };
 }
 
 // ---------------------------------------------------------------- three scene
@@ -225,29 +249,31 @@ async function initThree() {
   });
 }
 
-// Decimate an N² rgba state to at most DISPLAY_MAX² for display. Water/sediment take the max of
-// the block so thin rivers survive decimation.
-function displayData(state, N) {
+// Decimate an N² rgba state (+ material map) to at most DISPLAY_MAX² for display. Water takes the
+// max of the block so thin rivers survive decimation. Colours come from the material id.
+function displayData(state, mat, N) {
   const f = Math.ceil(N / DISPLAY_MAX);
-  if (f === 1) return { data: state, M: N };
   const M = Math.floor(N / f);
-  const out = new Float32Array(M * M * 4);
+  const out = f === 1 ? state : new Float32Array(M * M * 4);
+  const col = new Uint8Array(M * M * 4);
+  const pal = MATERIALS.map((m) => m.color.map((c) => Math.round(c * 255)));
   for (let y = 0; y < M; y++) for (let x = 0; x < M; x++) {
     const o = (y * M + x) * 4;
     const i0 = ((y * f) * N + x * f) * 4;
-    out[o] = state[i0];
-    let w = 0, s = 0;
-    for (let by = 0; by < f; by++) for (let bx = 0; bx < f; bx++) {
-      const i = ((y * f + by) * N + x * f + bx) * 4;
-      w = Math.max(w, state[i + 1]); s = Math.max(s, state[i + 2]);
+    if (f > 1) {
+      out[o] = state[i0];
+      let w = 0;
+      for (let by = 0; by < f; by++) for (let bx = 0; bx < f; bx++) w = Math.max(w, state[((y * f + by) * N + x * f + bx) * 4 + 1]);
+      out[o + 1] = w; out[o + 2] = state[i0 + 2]; out[o + 3] = state[i0 + 3];
     }
-    out[o + 1] = w; out[o + 2] = s; out[o + 3] = state[i0 + 3];
+    const c = mat ? pal[mat[i0]] ?? [255, 0, 255] : [120, 122, 105];
+    col[o] = c[0]; col[o + 1] = c[1]; col[o + 2] = c[2]; col[o + 3] = 255;
   }
-  return { data: out, M };
+  return { data: out, col, M };
 }
 
-function buildTerrain(state, N) {
-  const { data, M } = displayData(state, N);
+function buildTerrain(state, mat, N) {
+  const { data, col, M } = displayData(state, mat, N);
   const seg = Math.min(M - 1, PREVIEW_SEG_MAX);
   const geometry = new THREE.PlaneGeometry(cfg.worldSize, cfg.worldSize, seg, seg);
   geometry.rotateX(-Math.PI / 2);
@@ -256,10 +282,16 @@ function buildTerrain(state, N) {
   dataTex.minFilter = THREE.NearestFilter;
   dataTex.magFilter = THREE.NearestFilter;
   dataTex.needsUpdate = true;
+  const colTex = new THREE.DataTexture(col, M, M, THREE.RGBAFormat, THREE.UnsignedByteType);
+  colTex.minFilter = THREE.NearestFilter;
+  colTex.magFilter = THREE.NearestFilter;
+  colTex.colorSpace = THREE.SRGBColorSpace;
+  colTex.needsUpdate = true;
 
   const uSize = uniform(float(M));
   const uTexelWorld = uniform(float(cfg.worldSize / (M - 1)));
   const src = texture(dataTex);
+  const colSrc = texture(colTex);
   const texel = () => {
     const c = round(uv().mul(uSize.sub(1.0)));
     return ivec2(clamp(c, vec2(0.0), vec2(uSize.sub(1.0))));
@@ -281,21 +313,14 @@ function buildTerrain(state, N) {
     return normalize(vec3(dx.negate(), float(1.0), dz.negate()));
   })();
 
-  // Flat colours: rock/soil by slope, sediment deposits tinted, water blue on top.
+  // Flat colour per material (from the material cache), water blue on top.
   material.colorNode = Fn(() => {
     const c = texel();
     const s = src.load(c);
-    const dx = hAt(c.add(ivec2(1, 0))).sub(hAt(c.sub(ivec2(1, 0)))).div(uTexelWorld.mul(2.0));
-    const dz = hAt(c.add(ivec2(0, 1))).sub(hAt(c.sub(ivec2(0, 1)))).div(uTexelWorld.mul(2.0));
-    const slope = dx.mul(dx).add(dz.mul(dz)).sqrt();
-    const soil = vec3(0.42, 0.45, 0.30);
-    const rock = vec3(0.47, 0.44, 0.40);
-    const silt = vec3(0.62, 0.55, 0.40);
+    const ground = colSrc.load(c).rgb;
     const water = vec3(0.12, 0.32, 0.55);
-    const ground = mix(soil, rock, smoothstep(float(0.35), float(0.7), slope));
-    const withSilt = mix(ground, silt, smoothstep(float(0.0), float(0.15), s.b).mul(0.6));
     const wet = smoothstep(float(0.03), float(0.6), s.g).mul(uShowWater);
-    return mix(withSilt, water, wet.mul(0.85));
+    return mix(ground, water, wet.mul(0.85));
   })();
 
   const m = new THREE.Mesh(geometry, material);
@@ -304,9 +329,9 @@ function buildTerrain(state, N) {
 }
 
 let firstFrame = true;
-function present(state, N) {
+function present(state, mat, N) {
   const old = mesh;
-  mesh = buildTerrain(state, N);
+  mesh = buildTerrain(state, mat, N);
   scene.add(mesh);
   if (old) { scene.remove(old); old.geometry.dispose(); old.material.dispose(); }
   if (firstFrame) {
@@ -334,10 +359,13 @@ function readUI() {
   cfg.capacity = Number($('cap').value);
   cfg.thermal = Number($('therm').value);
   cfg.fillDepth = Number($('filld').value);
+  cfg.preset = $('preset').value;
+  cfg.windDir = Number($('wdir').value);
+  cfg.windMul = Number($('wmul').value);
   cfg.showWater = $('showw').checked;
 }
 
-for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld']) {
+for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wdir', 'wmul']) {
   $(id).addEventListener('input', () => { $(id + 'v').textContent = $(id).value; });
 }
 $('showw').addEventListener('change', () => { uShowWater.value = $('showw').checked ? 1 : 0; });
@@ -349,10 +377,11 @@ async function regenerate(overrides = {}) {
   $('go').disabled = true;
   readUI();
   Object.assign(cfg, overrides);
+  if (overrides.preset) $('preset').value = overrides.preset;
   uShowWater.value = cfg.showWater ? 1 : 0;
   log(`baking ${cfg.size}² …`);
   try {
-    const { state, timings, gpuMs, ms, delta } = await bake(cfg);
+    const { state, mat, timings, gpuMs, ms, delta, matFrac } = await bake(cfg);
     const N = cfg.size;
     const st = stats(state, N);
     const tHash = performance.now();
@@ -361,14 +390,16 @@ async function regenerate(overrides = {}) {
     st.hash = hashFloat32(heights);
     st.stateHash = hashFloat32(state);
     const hashMs = performance.now() - tHash;
-    present(state, N);
+    present(state, mat, N);
     const lv = timings.map((t) => t.fill
       ? `  fill ${t.size}² × ${t.steps} it  ${t.ms.toFixed(0)} ms`
-      : `  ${t.size}² × ${t.steps} @ ${t.cell.toFixed(1)} m  ${t.ms.toFixed(0)} ms`).join('\n');
-    log(`${N}² ${cfg.erode ? 'eroded' : 'noise only'} — sim ${gpuMs.toFixed(0)} ms, total ${ms.toFixed(0)} ms\n${lv}${lv ? '\n' : ''}seed ${cfg.seed}  hash ${st.hash}\nheight ${st.min.toFixed(1)} … ${st.max.toFixed(1)} m (mean ${st.mean.toFixed(1)})\nwet ${(st.wetFrac * 100).toFixed(1)}%  water max ${st.waterMax.toFixed(2)} m\n${delta ? `carve ${delta.carve.toFixed(1)} m  fill +${delta.fill.toFixed(1)} m  mean |Δ| ${delta.meanAbs.toFixed(2)} m\n` : ''}world ${cfg.worldSize} m @ ${(cfg.worldSize / N).toFixed(2)} m/texel`);
-    window.__tf.stats = { ...st, delta, ms, gpuMs, hashMs, timings, size: N, seed: cfg.seed, erode: cfg.erode };
+      : `  ${t.size}² × ${t.steps}${t.windSteps ? ` (+${t.windSteps} wind)` : ''} @ ${t.cell.toFixed(1)} m  ${t.ms.toFixed(0)} ms`).join('\n');
+    log(`${N}² ${cfg.erode ? 'eroded' : 'noise only'} — sim ${gpuMs.toFixed(0)} ms, total ${ms.toFixed(0)} ms\n${lv}${lv ? '\n' : ''}seed ${cfg.seed}  hash ${st.hash}\nheight ${st.min.toFixed(1)} … ${st.max.toFixed(1)} m (mean ${st.mean.toFixed(1)})\nwet ${(st.wetFrac * 100).toFixed(1)}%  water max ${st.waterMax.toFixed(2)} m\n${matFrac ? MATERIALS.map((m, i) => `${m.name} ${(matFrac[i] * 100).toFixed(0)}%`).join('  ') + '\n' : ''}${delta ? `carve ${delta.carve.toFixed(1)} m  fill +${delta.fill.toFixed(1)} m  mean |Δ| ${delta.meanAbs.toFixed(2)} m\n` : ''}world ${cfg.worldSize} m @ ${(cfg.worldSize / N).toFixed(2)} m/texel`);
+    st.matHash = mat ? hashFloat32(new Float32Array(mat.buffer)) : null;
+    window.__tf.stats = { ...st, delta, matFrac, preset: cfg.preset, ms, gpuMs, hashMs, timings, size: N, seed: cfg.seed, erode: cfg.erode };
     window.__tf.bakeMs = ms;
     window.__tf.lastState = state;
+    window.__tf.lastMat = mat;
   } catch (e) {
     log('bake failed: ' + e.message);
     console.error(e);
@@ -393,7 +424,7 @@ async function boot() {
   const l = device.limits;
 
   window.__tf = {
-    ready: true, cfg, stats: null, bakeMs: null, error: null, regenerate,
+    ready: true, cfg, stats: null, palette: MATERIALS.map((m) => m.color), bakeMs: null, error: null, regenerate,
     adapter: {
       vendor: info.vendor ?? '?', architecture: info.architecture ?? '?', description: info.description ?? '?',
       maxTextureDimension2D: l.maxTextureDimension2D,
@@ -409,6 +440,7 @@ async function boot() {
   if (q.has('seed')) { $('seed').value = q.get('seed'); $('seedv').textContent = q.get('seed'); }
   if (q.has('amp')) { $('amp').value = q.get('amp'); $('ampv').textContent = q.get('amp'); }
   if (q.has('erode')) $('ero').checked = q.get('erode') !== '0';
+  if (q.has('preset')) $('preset').value = q.get('preset');
   if (q.has('noboot')) { document.title = 'Terraforge · ready'; return; }
 
   await regenerate();

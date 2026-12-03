@@ -3,14 +3,17 @@ export const kernelSource = {
 	"base_height": "// Stage 1 of the baked base: seeded height field.\n// Gather-only, one texel in -> one texel out. Portability rules (see docs/00-architecture.md):\n//   - no push constants: everything lives in P at binding 0\n//   - integer hashing only (Metal and Vulkan have to agree)\n//   - writes only its own texel\n// ---- begin common/noise.wgsl ----\n// Shared math for all Terraforge kernels.\n// Integer hashing + value noise. Integer-only hashing matters: sin()-based hashes differ between\n// Metal and Vulkan, and the baked stage is supposed to produce the same terrain on both.\n\nfn hash_u32(x: u32) -> u32 {\n    var h = x;\n    h ^= h >> 16u;\n    h *= 0x7feb352du;\n    h ^= h >> 15u;\n    h *= 0x846ca68bu;\n    h ^= h >> 16u;\n    return h;\n}\n\nfn hash_cell(ix: i32, iy: i32, seed: u32) -> u32 {\n    let a = bitcast<u32>(ix) * 0x27d4eb2du;\n    let b = bitcast<u32>(iy) * 0x165667b1u;\n    return hash_u32(a ^ b ^ (seed * 0x9e3779b9u));\n}\n\nfn rand01(ix: i32, iy: i32, seed: u32) -> f32 {\n    // top 24 bits -> [0,1)\n    return f32(hash_cell(ix, iy, seed) >> 8u) * (1.0 / 16777216.0);\n}\n\nfn fade(t: f32) -> f32 {\n    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);\n}\n\n// Value noise in [-1,1].\nfn valnoise(px: f32, py: f32, seed: u32) -> f32 {\n    let fx = floor(px);\n    let fy = floor(py);\n    let ix = i32(fx);\n    let iy = i32(fy);\n    let tx = fade(px - fx);\n    let ty = fade(py - fy);\n    let v00 = rand01(ix, iy, seed);\n    let v10 = rand01(ix + 1, iy, seed);\n    let v01 = rand01(ix, iy + 1, seed);\n    let v11 = rand01(ix + 1, iy + 1, seed);\n    let a = mix(v00, v10, tx);\n    let b = mix(v01, v11, tx);\n    return mix(a, b, ty) * 2.0 - 1.0;\n}\n\n// Fractal Brownian motion in roughly [-1,1].\nfn fbm2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        sum = sum + amp * valnoise(p.x * freq, p.y * freq, seed + i * 1013u);\n        norm = norm + amp;\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return sum / max(norm, 1e-6);\n}\n\n// Ridged multifractal in [0,1]; sharp crests, good for mountain ranges.\nfn ridged2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    var prev = 1.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        var v = 1.0 - abs(valnoise(p.x * freq, p.y * freq, seed + i * 7919u));\n        v = v * v;\n        v = v * prev;\n        sum = sum + amp * v;\n        norm = norm + amp;\n        prev = clamp(v * 1.5, 0.0, 1.0);\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return clamp(sum / max(norm, 1e-6), 0.0, 1.0);\n}\n\n// ---- end common/noise.wgsl ----\n\nstruct BaseHeightParams {\n    size: u32,\n    seed: u32,\n    octaves: u32,\n    flags: u32,\n    world_size: f32,\n    amplitude: f32,\n    frequency: f32,\n    lacunarity: f32,\n    gain: f32,\n    ridge_mix: f32,\n    warp_strength: f32,\n    sea_level: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: BaseHeightParams;\n@group(0) @binding(1) var height_out: texture_storage_2d<r32float, write>;\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n\n    let size_f = f32(P.size);\n    let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / size_f;\n    // Cells are world-scaled so features keep their size when the texel count changes.\n    let p0 = uv * P.frequency;\n\n    // Two-octave domain warp, one per axis, separate seeds.\n    let warp = vec2<f32>(\n        fbm2(p0 + vec2<f32>(1.7, 9.2), P.seed + 101u, 3u, 2.02, 0.5),\n        fbm2(p0 + vec2<f32>(8.3, 2.8), P.seed + 202u, 3u, 2.02, 0.5)\n    );\n    let p = p0 + warp * P.warp_strength;\n\n    let f = fbm2(p, P.seed, P.octaves, P.lacunarity, P.gain);\n    let r = ridged2(p, P.seed + 7u, P.octaves, P.lacunarity, P.gain);\n\n    let blended = mix(f * 0.5 + 0.5, r, P.ridge_mix);\n\n    // Soft basin floor: a smooth max(x, 0) instead of a hard clamp, so lowlands keep a gentle\n    // slope and water can drain instead of pooling on a perfectly flat plain.\n    let sea = clamp(P.sea_level, 0.0, 0.95);\n    let x = (blended - sea) / (1.0 - sea);\n    let k = 0.06;\n    let e = 0.5 * (x + sqrt(x * x + k * k));\n    // Low rolling hills everywhere, so no region is flat before erosion.\n    let hills = fbm2(p * 3.1 + vec2<f32>(4.1, 7.7), P.seed + 303u, 4u, 2.0, 0.5) * 0.5 + 0.5;\n    let height = (pow(e, 1.35) + 0.05 * hills) * P.amplitude;\n\n    textureStore(height_out, gid.xy, vec4<f32>(height, 0.0, 0.0, 0.0));\n}\n",
 	"fill_init": "// Depression fill (Planchon–Darboux), gather form. Init pass; see fill_step.wgsl for the iteration.\n//\n// W is the spill surface: the lowest surface >= terrain on which every texel has a strictly\n// descending path (by at least eps per metre) to the map edge.\n//   fill_init: W = terrain on the border, +BIG inside\n//   fill_step: W' = max(h, min(W, min_n(W_n + eps * dist)))\n// W only ever decreases and the fixpoint is unique, so the result does not depend on dispatch\n// order or on how many extra iterations run after convergence. `changed` is set when any texel\n// moved, so the host can stop early; it is a termination hint only, never part of the result.\n// ---- begin common/fill_params.wgsl ----\n// Params shared by fill_init and fill_step (manifest paramSets.fill).\n\nstruct FillParams {\n    size: u32,\n    reserved0: u32,\n    reserved1: u32,\n    reserved2: u32,\n    cell: f32,\n    eps_slope: f32,\n    big: f32,\n    reserved3: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: FillParams;\n\n// ---- end common/fill_params.wgsl ----\n\n@group(0) @binding(1) var terrain: texture_2d<f32>;\n@group(0) @binding(2) var fill_out: texture_storage_2d<r32float, write>;\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n    let p = vec2<i32>(gid.xy);\n    let last = P.size - 1u;\n    let h = textureLoad(terrain, p, 0).x;\n    var w = P.big;\n    if (gid.x == 0u || gid.y == 0u || gid.x == last || gid.y == last) {\n        w = h;\n    }\n    textureStore(fill_out, p, vec4<f32>(w, 0.0, 0.0, 0.0));\n}\n\n",
 	"fill_step": "// Depression fill (Planchon–Darboux), gather form. One iteration.\n//\n// W is the spill surface: the lowest surface >= terrain on which every texel has a strictly\n// descending path (by at least eps per metre) to the map edge.\n//   fill_init: W = terrain on the border, +BIG inside\n//   fill_step: W' = max(h, min(W, min_n(W_n + eps * dist)))\n// W only ever decreases and the fixpoint is unique, so the result does not depend on dispatch\n// order or on how many extra iterations run after convergence. `changed` is set when any texel\n// moved, so the host can stop early; it is a termination hint only, never part of the result.\n// ---- begin common/grid.wgsl ----\n// Grid helpers shared by the bake kernels.\n// Coordinates are texel indices (i32). The grid is square, P.size texels across.\n\nfn in_grid(q: vec2<i32>, n: i32) -> bool {\n    return q.x >= 0 && q.y >= 0 && q.x < n && q.y < n;\n}\n\nfn clamp_grid(q: vec2<i32>, n: i32) -> vec2<i32> {\n    return clamp(q, vec2<i32>(0), vec2<i32>(n - 1));\n}\n\n// Pipe directions, fixed order everywhere: L(-x), R(+x), T(-y), B(+y).\n// Flux textures store outflow in that order: .x=L .y=R .z=T .w=B.\nconst DIR_L = vec2<i32>(-1, 0);\nconst DIR_R = vec2<i32>(1, 0);\nconst DIR_T = vec2<i32>(0, -1);\nconst DIR_B = vec2<i32>(0, 1);\n\n// ---- end common/grid.wgsl ----\n// ---- begin common/fill_params.wgsl ----\n// Params shared by fill_init and fill_step (manifest paramSets.fill).\n\nstruct FillParams {\n    size: u32,\n    reserved0: u32,\n    reserved1: u32,\n    reserved2: u32,\n    cell: f32,\n    eps_slope: f32,\n    big: f32,\n    reserved3: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: FillParams;\n\n// ---- end common/fill_params.wgsl ----\n\n@group(0) @binding(1) var terrain: texture_2d<f32>;\n@group(0) @binding(2) var fill_in: texture_2d<f32>;\n@group(0) @binding(3) var fill_out: texture_storage_2d<r32float, write>;\n@group(0) @binding(4) var<storage, read_write> changed: atomic<u32>;\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n    let p = vec2<i32>(gid.xy);\n    let n = i32(P.size);\n    let h = textureLoad(terrain, p, 0).x;\n    let w0 = textureLoad(fill_in, p, 0).x;\n    var w = w0;\n    if (w > h) {\n        let e = P.eps_slope * P.cell;\n        for (var dy = -1; dy <= 1; dy = dy + 1) {\n            for (var dx = -1; dx <= 1; dx = dx + 1) {\n                if (dx == 0 && dy == 0) {\n                    continue;\n                }\n                let q = p + vec2<i32>(dx, dy);\n                if (!in_grid(q, n)) {\n                    continue;\n                }\n                var d = e;\n                if (dx != 0 && dy != 0) {\n                    d = e * 1.41421356;\n                }\n                w = min(w, textureLoad(fill_in, q, 0).x + d);\n            }\n        }\n        w = max(w, h);\n    }\n    if (w != w0) {\n        atomicMax(&changed, 1u);\n    }\n    textureStore(fill_out, p, vec4<f32>(w, 0.0, 0.0, 0.0));\n}\n",
-	"level_init": "// Builds the sim state for one level of the coarse-to-fine bake.\n//\n//   first level (P.first == 1): state = (base height raised toward the spill surface, lake water,\n//                               0 sediment, rain multiplier); see the depression note below\n//   later levels:               state = base_fine + bilinear(coarse_h - coarse_base),\n//                                       bilinear coarse water and sediment, fresh rain multiplier\n//\n// Upsampling the coarse *erosion delta* (not the coarse height) keeps the fine level's own\n// high-frequency noise while inheriting the drainage the coarse levels carved.\n// Gather-only: writes its own texel.\n// ---- begin common/noise.wgsl ----\n// Shared math for all Terraforge kernels.\n// Integer hashing + value noise. Integer-only hashing matters: sin()-based hashes differ between\n// Metal and Vulkan, and the baked stage is supposed to produce the same terrain on both.\n\nfn hash_u32(x: u32) -> u32 {\n    var h = x;\n    h ^= h >> 16u;\n    h *= 0x7feb352du;\n    h ^= h >> 15u;\n    h *= 0x846ca68bu;\n    h ^= h >> 16u;\n    return h;\n}\n\nfn hash_cell(ix: i32, iy: i32, seed: u32) -> u32 {\n    let a = bitcast<u32>(ix) * 0x27d4eb2du;\n    let b = bitcast<u32>(iy) * 0x165667b1u;\n    return hash_u32(a ^ b ^ (seed * 0x9e3779b9u));\n}\n\nfn rand01(ix: i32, iy: i32, seed: u32) -> f32 {\n    // top 24 bits -> [0,1)\n    return f32(hash_cell(ix, iy, seed) >> 8u) * (1.0 / 16777216.0);\n}\n\nfn fade(t: f32) -> f32 {\n    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);\n}\n\n// Value noise in [-1,1].\nfn valnoise(px: f32, py: f32, seed: u32) -> f32 {\n    let fx = floor(px);\n    let fy = floor(py);\n    let ix = i32(fx);\n    let iy = i32(fy);\n    let tx = fade(px - fx);\n    let ty = fade(py - fy);\n    let v00 = rand01(ix, iy, seed);\n    let v10 = rand01(ix + 1, iy, seed);\n    let v01 = rand01(ix, iy + 1, seed);\n    let v11 = rand01(ix + 1, iy + 1, seed);\n    let a = mix(v00, v10, tx);\n    let b = mix(v01, v11, tx);\n    return mix(a, b, ty) * 2.0 - 1.0;\n}\n\n// Fractal Brownian motion in roughly [-1,1].\nfn fbm2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        sum = sum + amp * valnoise(p.x * freq, p.y * freq, seed + i * 1013u);\n        norm = norm + amp;\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return sum / max(norm, 1e-6);\n}\n\n// Ridged multifractal in [0,1]; sharp crests, good for mountain ranges.\nfn ridged2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    var prev = 1.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        var v = 1.0 - abs(valnoise(p.x * freq, p.y * freq, seed + i * 7919u));\n        v = v * v;\n        v = v * prev;\n        sum = sum + amp * v;\n        norm = norm + amp;\n        prev = clamp(v * 1.5, 0.0, 1.0);\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return clamp(sum / max(norm, 1e-6), 0.0, 1.0);\n}\n\n// ---- end common/noise.wgsl ----\n// ---- begin common/grid.wgsl ----\n// Grid helpers shared by the bake kernels.\n// Coordinates are texel indices (i32). The grid is square, P.size texels across.\n\nfn in_grid(q: vec2<i32>, n: i32) -> bool {\n    return q.x >= 0 && q.y >= 0 && q.x < n && q.y < n;\n}\n\nfn clamp_grid(q: vec2<i32>, n: i32) -> vec2<i32> {\n    return clamp(q, vec2<i32>(0), vec2<i32>(n - 1));\n}\n\n// Pipe directions, fixed order everywhere: L(-x), R(+x), T(-y), B(+y).\n// Flux textures store outflow in that order: .x=L .y=R .z=T .w=B.\nconst DIR_L = vec2<i32>(-1, 0);\nconst DIR_R = vec2<i32>(1, 0);\nconst DIR_T = vec2<i32>(0, -1);\nconst DIR_B = vec2<i32>(0, 1);\n\n// ---- end common/grid.wgsl ----\n\nstruct LevelInitParams {\n    size: u32,\n    coarse_size: u32,\n    seed: u32,\n    first: u32,\n    rain_base: f32,\n    rain_var: f32,\n    rain_freq: f32,\n    initial_water: f32,\n    fill_depth: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: LevelInitParams;\n@group(0) @binding(1) var base_fine: texture_2d<f32>;\n@group(0) @binding(2) var base_coarse: texture_2d<f32>;\n@group(0) @binding(3) var state_coarse: texture_2d<f32>;\n@group(0) @binding(4) var state_out: texture_storage_2d<rgba32float, write>;\n@group(0) @binding(5) var fill: texture_2d<f32>; // spill surface, first level only\n\n// Bilinear fetch at a continuous texel coordinate (texel centres at integer + 0.5), clamped.\nfn bilerp(t: texture_2d<f32>, pos: vec2<f32>, n: i32) -> vec4<f32> {\n    let q = pos - vec2<f32>(0.5);\n    let f = floor(q);\n    let a = q - f;\n    let i = vec2<i32>(f);\n    let v00 = textureLoad(t, clamp_grid(i, n), 0);\n    let v10 = textureLoad(t, clamp_grid(i + vec2<i32>(1, 0), n), 0);\n    let v01 = textureLoad(t, clamp_grid(i + vec2<i32>(0, 1), n), 0);\n    let v11 = textureLoad(t, clamp_grid(i + vec2<i32>(1, 1), n), 0);\n    return mix(mix(v00, v10, a.x), mix(v01, v11, a.x), a.y);\n}\n\n// Cubic B-spline weights for fractional offset t: smooth (C2) and non-interpolating, so grid-scale\n// noise in the coarse level is low-passed instead of being magnified into blocks.\nfn bspline_w(t: f32) -> vec4<f32> {\n    let t2 = t * t;\n    let t3 = t2 * t;\n    return vec4<f32>(\n        (1.0 - 3.0 * t + 3.0 * t2 - t3) / 6.0,\n        (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0,\n        (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0,\n        t3 / 6.0\n    );\n}\n\n// B-spline-filtered (coarse state - coarse base, i.e. the erosion delta) in .x, and filtered\n// water/sediment in .y/.z.\nfn bspline_delta(pos: vec2<f32>, n: i32) -> vec4<f32> {\n    let q = pos - vec2<f32>(0.5);\n    let f = floor(q);\n    let a = q - f;\n    let i = vec2<i32>(f);\n    let wx = bspline_w(a.x);\n    let wy = bspline_w(a.y);\n    var acc = vec4<f32>(0.0);\n    for (var y = 0; y < 4; y = y + 1) {\n        for (var x = 0; x < 4; x = x + 1) {\n            let c = clamp_grid(i + vec2<i32>(x - 1, y - 1), n);\n            let s = textureLoad(state_coarse, c, 0);\n            let b = textureLoad(base_coarse, c, 0).x;\n            acc = acc + (wx[x] * wy[y]) * vec4<f32>(s.x - b, s.y, s.z, 0.0);\n        }\n    }\n    return acc;\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n    let p = vec2<i32>(gid.xy);\n    let n = i32(P.size);\n    let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / f32(P.size);\n\n    // Rain multiplier: low-frequency noise, resolution independent (uv space), so every level\n    // of the same bake sees the same rain map.\n    let rn = fbm2(uv * P.rain_freq, P.seed + 4099u, 4u, 2.0, 0.5);\n    let rain = clamp(P.rain_base + P.rain_var * rn, 0.05, 4.0);\n\n    let hb = textureLoad(base_fine, p, 0).x;\n\n    if (P.first == 1u) {\n        // Depression handling: raise every pit floor by up to fill_depth toward the spill\n        // surface; whatever depth is left starts as standing water, so deep basins begin as\n        // lakes at their spill level and overflow through their outlet instead of swallowing\n        // the river. Pits shallower than fill_depth vanish.\n        let depth = max(textureLoad(fill, p, 0).x - hb, 0.0);\n        let raise = min(depth, P.fill_depth);\n        textureStore(state_out, p, vec4<f32>(hb + raise, depth - raise + P.initial_water, 0.0, rain));\n        return;\n    }\n\n    let nc = i32(P.coarse_size);\n    let cpos = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * (f32(P.coarse_size) / f32(P.size));\n    let cs = bspline_delta(cpos, nc);\n    let h = hb + cs.x;\n    textureStore(state_out, p, vec4<f32>(h, max(cs.y, 0.0), max(cs.z, 0.0), rain));\n}\n",
-	"erode_flux": "// Virtual pipes, step 1: outflow flux to the 4 neighbours.\n//\n//   f_i' = max(0, f_i * (1 - damping) + dt * A * g * dH_i / l),  A = pipe_area * l^2\n//   scaled by K = min(1, water volume / (sum f' * dt)) so a cell never ships more than it has.\n//\n// Open boundary: outside the grid the surface is this cell's bare terrain, so water at the edge\n// drains off the map instead of piling up against an invisible wall.\n// ---- begin common/grid.wgsl ----\n// Grid helpers shared by the bake kernels.\n// Coordinates are texel indices (i32). The grid is square, P.size texels across.\n\nfn in_grid(q: vec2<i32>, n: i32) -> bool {\n    return q.x >= 0 && q.y >= 0 && q.x < n && q.y < n;\n}\n\nfn clamp_grid(q: vec2<i32>, n: i32) -> vec2<i32> {\n    return clamp(q, vec2<i32>(0), vec2<i32>(n - 1));\n}\n\n// Pipe directions, fixed order everywhere: L(-x), R(+x), T(-y), B(+y).\n// Flux textures store outflow in that order: .x=L .y=R .z=T .w=B.\nconst DIR_L = vec2<i32>(-1, 0);\nconst DIR_R = vec2<i32>(1, 0);\nconst DIR_T = vec2<i32>(0, -1);\nconst DIR_B = vec2<i32>(0, 1);\n\n// ---- end common/grid.wgsl ----\n// ---- begin common/erosion_params.wgsl ----\n// One parameter block shared by every per-step bake kernel (erode_*).\n// Field order must match manifest.json paramSets.erosion; tools/build-shaders.mjs checks it.\n// Units: metres, seconds. Constant for a whole level, so the host uploads it once per level.\n\nstruct ErosionParams {\n    size: u32,\n    seed: u32,\n    flags: u32,\n    reserved: u32,\n    cell: f32,\n    dt: f32,\n    gravity: f32,\n    pipe_area: f32,\n    flux_damping: f32,\n    rain_rate: f32,\n    evaporation: f32,\n    capacity: f32,\n    erosion: f32,\n    deposition: f32,\n    min_slope: f32,\n    flow_exp: f32,\n    max_erode: f32,\n    max_speed: f32,\n    talus: f32,\n    thermal_rate: f32,\n    creep: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: ErosionParams;\n\n// ---- end common/erosion_params.wgsl ----\n\n@group(0) @binding(1) var state_in: texture_2d<f32>;\n@group(0) @binding(2) var flux_in: texture_2d<f32>;\n@group(0) @binding(3) var flux_out: texture_storage_2d<rgba32float, write>;\n\nfn surface_at(q: vec2<i32>, n: i32, edge_terrain: f32) -> f32 {\n    if (!in_grid(q, n)) {\n        return edge_terrain;\n    }\n    let s = textureLoad(state_in, q, 0);\n    return s.x + s.y;\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n    let p = vec2<i32>(gid.xy);\n    let n = i32(P.size);\n    let s = textureLoad(state_in, p, 0);\n    let H = s.x + s.y;\n    let f0 = textureLoad(flux_in, p, 0);\n\n    let k = P.dt * P.pipe_area * P.cell * P.gravity; // dt * (pipe_area * l^2) * g / l\n    let keep = 1.0 - P.flux_damping;\n    var f = vec4<f32>(\n        max(0.0, f0.x * keep + k * (H - surface_at(p + DIR_L, n, s.x))),\n        max(0.0, f0.y * keep + k * (H - surface_at(p + DIR_R, n, s.x))),\n        max(0.0, f0.z * keep + k * (H - surface_at(p + DIR_T, n, s.x))),\n        max(0.0, f0.w * keep + k * (H - surface_at(p + DIR_B, n, s.x)))\n    );\n\n    let total = f.x + f.y + f.z + f.w;\n    let volume = max(s.y, 0.0) * P.cell * P.cell;\n    if (total > 0.0) {\n        f = f * min(1.0, volume / (total * P.dt));\n    }\n    textureStore(flux_out, p, f);\n}\n",
-	"erode_water": "// Virtual pipes, step 2: water update, velocity, erosion/deposition, rain.\n//\n//   w' = w + dt * (inflow - outflow) / l^2\n//   C  = capacity * max(sin(slope), min_slope) * q^flow_exp     (stream power; q = |flow| / l,\n//        unit discharge in m^2/s, so thin sheet flow carries little and channels carry a lot)\n//   C > s: erode  min(erosion * (C - s), max_erode) into suspension\n//   C < s: deposit deposition * (s - C)\n// Rain is added after the update so it enters the flux on the next step.\n// ---- begin common/grid.wgsl ----\n// Grid helpers shared by the bake kernels.\n// Coordinates are texel indices (i32). The grid is square, P.size texels across.\n\nfn in_grid(q: vec2<i32>, n: i32) -> bool {\n    return q.x >= 0 && q.y >= 0 && q.x < n && q.y < n;\n}\n\nfn clamp_grid(q: vec2<i32>, n: i32) -> vec2<i32> {\n    return clamp(q, vec2<i32>(0), vec2<i32>(n - 1));\n}\n\n// Pipe directions, fixed order everywhere: L(-x), R(+x), T(-y), B(+y).\n// Flux textures store outflow in that order: .x=L .y=R .z=T .w=B.\nconst DIR_L = vec2<i32>(-1, 0);\nconst DIR_R = vec2<i32>(1, 0);\nconst DIR_T = vec2<i32>(0, -1);\nconst DIR_B = vec2<i32>(0, 1);\n\n// ---- end common/grid.wgsl ----\n// ---- begin common/erosion_params.wgsl ----\n// One parameter block shared by every per-step bake kernel (erode_*).\n// Field order must match manifest.json paramSets.erosion; tools/build-shaders.mjs checks it.\n// Units: metres, seconds. Constant for a whole level, so the host uploads it once per level.\n\nstruct ErosionParams {\n    size: u32,\n    seed: u32,\n    flags: u32,\n    reserved: u32,\n    cell: f32,\n    dt: f32,\n    gravity: f32,\n    pipe_area: f32,\n    flux_damping: f32,\n    rain_rate: f32,\n    evaporation: f32,\n    capacity: f32,\n    erosion: f32,\n    deposition: f32,\n    min_slope: f32,\n    flow_exp: f32,\n    max_erode: f32,\n    max_speed: f32,\n    talus: f32,\n    thermal_rate: f32,\n    creep: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: ErosionParams;\n\n// ---- end common/erosion_params.wgsl ----\n// ---- begin common/pipes.wgsl ----\n// Virtual-pipe helpers shared by erode_water and erode_advect. Needs grid.wgsl.\n\nfn flux_at(fl: texture_2d<f32>, q: vec2<i32>, n: i32) -> vec4<f32> {\n    if (!in_grid(q, n)) {\n        return vec4<f32>(0.0);\n    }\n    return textureLoad(fl, q, 0);\n}\n\n// Net volumetric flow through a cell along x and y (m^3/s), averaged over its two faces.\n// Inflow from the left neighbour is its R pipe, from the right neighbour its L pipe, etc.\nfn net_flow(fl: texture_2d<f32>, p: vec2<i32>, n: i32) -> vec2<f32> {\n    let f = flux_at(fl, p, n);\n    let fl_l = flux_at(fl, p + DIR_L, n);\n    let fl_r = flux_at(fl, p + DIR_R, n);\n    let fl_t = flux_at(fl, p + DIR_T, n);\n    let fl_b = flux_at(fl, p + DIR_B, n);\n    return vec2<f32>(\n        (fl_l.y - f.x + f.y - fl_r.x) * 0.5,\n        (fl_t.w - f.z + f.w - fl_b.z) * 0.5\n    );\n}\n\n// Total inflow into p from its 4 neighbours (m^3/s).\nfn inflow(fl: texture_2d<f32>, p: vec2<i32>, n: i32) -> f32 {\n    return flux_at(fl, p + DIR_L, n).y\n        + flux_at(fl, p + DIR_R, n).x\n        + flux_at(fl, p + DIR_T, n).w\n        + flux_at(fl, p + DIR_B, n).z;\n}\n\n// Water velocity (m/s) from net flow and mean depth, clamped to max_speed.\nfn velocity(flow: vec2<f32>, depth: f32, cell: f32, max_speed: f32) -> vec2<f32> {\n    let v = flow / (cell * max(depth, 1e-3));\n    let sp = length(v);\n    if (sp > max_speed) {\n        return v * (max_speed / sp);\n    }\n    return v;\n}\n\n// ---- end common/pipes.wgsl ----\n\n@group(0) @binding(1) var state_in: texture_2d<f32>;\n@group(0) @binding(2) var flux: texture_2d<f32>;\n@group(0) @binding(3) var state_out: texture_storage_2d<rgba32float, write>;\n\nfn height_at(q: vec2<i32>, n: i32) -> f32 {\n    return textureLoad(state_in, clamp_grid(q, n), 0).x;\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n    let p = vec2<i32>(gid.xy);\n    let n = i32(P.size);\n    let s = textureLoad(state_in, p, 0);\n    let f = textureLoad(flux, p, 0);\n\n    let area = P.cell * P.cell;\n    let outflow = f.x + f.y + f.z + f.w;\n    let w1 = max(s.y + P.dt * (inflow(flux, p, n) - outflow) / area, 0.0);\n    let flow = net_flow(flux, p, n);\n    let q = length(flow) / P.cell;\n\n    // Steepest-descent (upwind) slope over 8 neighbours, not a central difference: central\n    // differences ignore the centre texel, so odd and even texels decouple into a checkerboard,\n    // and 4-neighbour descent etches axis-aligned rills.\n    // Never erode below the lowest neighbour either: that is what digs isolated pits.\n    var drop = 0.0;      // steepest drop per metre\n    var floor_room = 0.0; // height above the lowest neighbour\n    for (var dy = -1; dy <= 1; dy = dy + 1) {\n        for (var dx = -1; dx <= 1; dx = dx + 1) {\n            if (dx == 0 && dy == 0) {\n                continue;\n            }\n            let dh = s.x - height_at(p + vec2<i32>(dx, dy), n);\n            var d = P.cell;\n            if (dx != 0 && dy != 0) {\n                d = P.cell * 1.41421356;\n            }\n            drop = max(drop, dh / d);\n            floor_room = max(floor_room, dh);\n        }\n    }\n    let gx = drop;\n    let gy = 0.0;\n    let g2 = gx * gx + gy * gy;\n    let sin_slope = sqrt(g2 / (1.0 + g2));\n\n    let cap = P.capacity * max(sin_slope, P.min_slope) * pow(q, P.flow_exp);\n\n    var h = s.x;\n    var sed = s.z;\n    if (cap > sed) {\n        let amt = min(min(P.erosion * (cap - sed), P.max_erode), floor_room);\n        h = h - amt;\n        sed = sed + amt;\n    } else {\n        let amt = P.deposition * (sed - cap);\n        h = h + amt;\n        sed = sed - amt;\n    }\n\n    let w2 = w1 + P.rain_rate * s.w * P.dt;\n    textureStore(state_out, p, vec4<f32>(h, w2, sed, s.w));\n}\n",
-	"erode_advect": "// Virtual pipes, step 3: carry suspended sediment with the water, evaporate, and apply\n// hillslope transport (talus + creep).\n//\n// Hillslope transport is fused in here instead of being its own pass: this pass does not move\n// height otherwise, so reading neighbour heights from state_in is exactly what a separate pass\n// would see, and it saves a full read+write of the state every step.\n//\n// Semi-Lagrangian: each texel looks back along its own velocity by dt and bilinearly samples\n// the sediment there. Gather-only. The backtrace is clamped to one texel so it stays local.\n// ---- begin common/grid.wgsl ----\n// Grid helpers shared by the bake kernels.\n// Coordinates are texel indices (i32). The grid is square, P.size texels across.\n\nfn in_grid(q: vec2<i32>, n: i32) -> bool {\n    return q.x >= 0 && q.y >= 0 && q.x < n && q.y < n;\n}\n\nfn clamp_grid(q: vec2<i32>, n: i32) -> vec2<i32> {\n    return clamp(q, vec2<i32>(0), vec2<i32>(n - 1));\n}\n\n// Pipe directions, fixed order everywhere: L(-x), R(+x), T(-y), B(+y).\n// Flux textures store outflow in that order: .x=L .y=R .z=T .w=B.\nconst DIR_L = vec2<i32>(-1, 0);\nconst DIR_R = vec2<i32>(1, 0);\nconst DIR_T = vec2<i32>(0, -1);\nconst DIR_B = vec2<i32>(0, 1);\n\n// ---- end common/grid.wgsl ----\n// ---- begin common/erosion_params.wgsl ----\n// One parameter block shared by every per-step bake kernel (erode_*).\n// Field order must match manifest.json paramSets.erosion; tools/build-shaders.mjs checks it.\n// Units: metres, seconds. Constant for a whole level, so the host uploads it once per level.\n\nstruct ErosionParams {\n    size: u32,\n    seed: u32,\n    flags: u32,\n    reserved: u32,\n    cell: f32,\n    dt: f32,\n    gravity: f32,\n    pipe_area: f32,\n    flux_damping: f32,\n    rain_rate: f32,\n    evaporation: f32,\n    capacity: f32,\n    erosion: f32,\n    deposition: f32,\n    min_slope: f32,\n    flow_exp: f32,\n    max_erode: f32,\n    max_speed: f32,\n    talus: f32,\n    thermal_rate: f32,\n    creep: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: ErosionParams;\n\n// ---- end common/erosion_params.wgsl ----\n// ---- begin common/pipes.wgsl ----\n// Virtual-pipe helpers shared by erode_water and erode_advect. Needs grid.wgsl.\n\nfn flux_at(fl: texture_2d<f32>, q: vec2<i32>, n: i32) -> vec4<f32> {\n    if (!in_grid(q, n)) {\n        return vec4<f32>(0.0);\n    }\n    return textureLoad(fl, q, 0);\n}\n\n// Net volumetric flow through a cell along x and y (m^3/s), averaged over its two faces.\n// Inflow from the left neighbour is its R pipe, from the right neighbour its L pipe, etc.\nfn net_flow(fl: texture_2d<f32>, p: vec2<i32>, n: i32) -> vec2<f32> {\n    let f = flux_at(fl, p, n);\n    let fl_l = flux_at(fl, p + DIR_L, n);\n    let fl_r = flux_at(fl, p + DIR_R, n);\n    let fl_t = flux_at(fl, p + DIR_T, n);\n    let fl_b = flux_at(fl, p + DIR_B, n);\n    return vec2<f32>(\n        (fl_l.y - f.x + f.y - fl_r.x) * 0.5,\n        (fl_t.w - f.z + f.w - fl_b.z) * 0.5\n    );\n}\n\n// Total inflow into p from its 4 neighbours (m^3/s).\nfn inflow(fl: texture_2d<f32>, p: vec2<i32>, n: i32) -> f32 {\n    return flux_at(fl, p + DIR_L, n).y\n        + flux_at(fl, p + DIR_R, n).x\n        + flux_at(fl, p + DIR_T, n).w\n        + flux_at(fl, p + DIR_B, n).z;\n}\n\n// Water velocity (m/s) from net flow and mean depth, clamped to max_speed.\nfn velocity(flow: vec2<f32>, depth: f32, cell: f32, max_speed: f32) -> vec2<f32> {\n    let v = flow / (cell * max(depth, 1e-3));\n    let sp = length(v);\n    if (sp > max_speed) {\n        return v * (max_speed / sp);\n    }\n    return v;\n}\n\n// ---- end common/pipes.wgsl ----\n// ---- begin common/thermal.wgsl ----\n// Hillslope transport, gather form. Needs grid.wgsl and erosion_params.wgsl.\n//\n// Two terms on the height channel of `st`:\n//   talus slumping: every neighbour pair exchanges max(0, |h_a - h_b| - talus * dist) downhill\n//   creep:          linear diffusion (4-neighbour Laplacian), damps grid-scale rills\n// Both are antisymmetric pairwise exchanges, so material is conserved and the result does not\n// depend on dispatch order. Returns the height change for texel p.\nfn hillslope_dh(st: texture_2d<f32>, p: vec2<i32>, n: i32, h: f32) -> f32 {\n    var talus_dh = 0.0;\n    var lap = 0.0;\n    for (var dy = -1; dy <= 1; dy = dy + 1) {\n        for (var dx = -1; dx <= 1; dx = dx + 1) {\n            if (dx == 0 && dy == 0) {\n                continue;\n            }\n            let q = p + vec2<i32>(dx, dy);\n            if (!in_grid(q, n)) {\n                continue;\n            }\n            let hn = textureLoad(st, q, 0).x;\n            var d = P.cell;\n            if (dx != 0 && dy != 0) {\n                d = P.cell * 1.41421356;\n            } else {\n                lap = lap + (hn - h);\n            }\n            let t = P.talus * d;\n            talus_dh = talus_dh + max(hn - h - t, 0.0) - max(h - hn - t, 0.0);\n        }\n    }\n    // 1/16 keeps the explicit talus update stable with 8 neighbours; creep <= 0.25 likewise.\n    return talus_dh * (P.thermal_rate * 0.0625) + lap * P.creep;\n}\n\n// ---- end common/thermal.wgsl ----\n\n@group(0) @binding(1) var state_in: texture_2d<f32>;\n@group(0) @binding(2) var flux: texture_2d<f32>;\n@group(0) @binding(3) var state_out: texture_storage_2d<rgba32float, write>;\n\nfn sed_at(q: vec2<i32>, n: i32) -> f32 {\n    return textureLoad(state_in, clamp_grid(q, n), 0).z;\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n    let p = vec2<i32>(gid.xy);\n    let n = i32(P.size);\n    let s = textureLoad(state_in, p, 0);\n\n    let v = velocity(net_flow(flux, p, n), s.y, P.cell, P.max_speed);\n    var back = v * (P.dt / P.cell);\n    let bl = length(back);\n    if (bl > 1.0) {\n        back = back / bl;\n    }\n    let src = vec2<f32>(p) - back;\n    let f0 = floor(src);\n    let a = src - f0;\n    let i = vec2<i32>(f0);\n    let s00 = sed_at(i, n);\n    let s10 = sed_at(i + vec2<i32>(1, 0), n);\n    let s01 = sed_at(i + vec2<i32>(0, 1), n);\n    let s11 = sed_at(i + vec2<i32>(1, 1), n);\n    let sed = mix(mix(s00, s10, a.x), mix(s01, s11, a.x), a.y);\n\n    let w = s.y * max(1.0 - P.evaporation * P.dt, 0.0);\n    let h = s.x + hillslope_dh(state_in, p, n, s.x);\n    textureStore(state_out, p, vec4<f32>(h, w, sed, s.w));\n}\n"
+	"level_init": "// Builds the sim state for one level of the coarse-to-fine bake.\n//\n//   first level (P.first == 1): state = (base height raised toward the spill surface, lake water,\n//                               0 sediment, loose depth); see the depression note below\n//   every level: ground = (rain multiplier, strata warp), static for the level\n//   later levels:               state = base_fine + bilinear(coarse_h - coarse_base),\n//                                       B-spline coarse water, sediment, loose depth\n//\n// Upsampling the coarse *erosion delta* (not the coarse height) keeps the fine level's own\n// high-frequency noise while inheriting the drainage the coarse levels carved.\n// Gather-only: writes its own texel.\n// ---- begin common/noise.wgsl ----\n// Shared math for all Terraforge kernels.\n// Integer hashing + value noise. Integer-only hashing matters: sin()-based hashes differ between\n// Metal and Vulkan, and the baked stage is supposed to produce the same terrain on both.\n\nfn hash_u32(x: u32) -> u32 {\n    var h = x;\n    h ^= h >> 16u;\n    h *= 0x7feb352du;\n    h ^= h >> 15u;\n    h *= 0x846ca68bu;\n    h ^= h >> 16u;\n    return h;\n}\n\nfn hash_cell(ix: i32, iy: i32, seed: u32) -> u32 {\n    let a = bitcast<u32>(ix) * 0x27d4eb2du;\n    let b = bitcast<u32>(iy) * 0x165667b1u;\n    return hash_u32(a ^ b ^ (seed * 0x9e3779b9u));\n}\n\nfn rand01(ix: i32, iy: i32, seed: u32) -> f32 {\n    // top 24 bits -> [0,1)\n    return f32(hash_cell(ix, iy, seed) >> 8u) * (1.0 / 16777216.0);\n}\n\nfn fade(t: f32) -> f32 {\n    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);\n}\n\n// Value noise in [-1,1].\nfn valnoise(px: f32, py: f32, seed: u32) -> f32 {\n    let fx = floor(px);\n    let fy = floor(py);\n    let ix = i32(fx);\n    let iy = i32(fy);\n    let tx = fade(px - fx);\n    let ty = fade(py - fy);\n    let v00 = rand01(ix, iy, seed);\n    let v10 = rand01(ix + 1, iy, seed);\n    let v01 = rand01(ix, iy + 1, seed);\n    let v11 = rand01(ix + 1, iy + 1, seed);\n    let a = mix(v00, v10, tx);\n    let b = mix(v01, v11, tx);\n    return mix(a, b, ty) * 2.0 - 1.0;\n}\n\n// Fractal Brownian motion in roughly [-1,1].\nfn fbm2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        sum = sum + amp * valnoise(p.x * freq, p.y * freq, seed + i * 1013u);\n        norm = norm + amp;\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return sum / max(norm, 1e-6);\n}\n\n// Ridged multifractal in [0,1]; sharp crests, good for mountain ranges.\nfn ridged2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    var prev = 1.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        var v = 1.0 - abs(valnoise(p.x * freq, p.y * freq, seed + i * 7919u));\n        v = v * v;\n        v = v * prev;\n        sum = sum + amp * v;\n        norm = norm + amp;\n        prev = clamp(v * 1.5, 0.0, 1.0);\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return clamp(sum / max(norm, 1e-6), 0.0, 1.0);\n}\n\n// ---- end common/noise.wgsl ----\n// ---- begin common/grid.wgsl ----\n// Grid helpers shared by the bake kernels.\n// Coordinates are texel indices (i32). The grid is square, P.size texels across.\n\nfn in_grid(q: vec2<i32>, n: i32) -> bool {\n    return q.x >= 0 && q.y >= 0 && q.x < n && q.y < n;\n}\n\nfn clamp_grid(q: vec2<i32>, n: i32) -> vec2<i32> {\n    return clamp(q, vec2<i32>(0), vec2<i32>(n - 1));\n}\n\n// Pipe directions, fixed order everywhere: L(-x), R(+x), T(-y), B(+y).\n// Flux textures store outflow in that order: .x=L .y=R .z=T .w=B.\nconst DIR_L = vec2<i32>(-1, 0);\nconst DIR_R = vec2<i32>(1, 0);\nconst DIR_T = vec2<i32>(0, -1);\nconst DIR_B = vec2<i32>(0, 1);\n\n// ---- end common/grid.wgsl ----\n\nstruct LevelInitParams {\n    size: u32,\n    coarse_size: u32,\n    seed: u32,\n    first: u32,\n    rain_base: f32,\n    rain_var: f32,\n    rain_freq: f32,\n    initial_water: f32,\n    fill_depth: f32,\n    initial_soil: f32,\n    warp_amp: f32,\n    warp_freq: f32,\n    reserved: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: LevelInitParams;\n@group(0) @binding(1) var base_fine: texture_2d<f32>;\n@group(0) @binding(2) var base_coarse: texture_2d<f32>;\n@group(0) @binding(3) var state_coarse: texture_2d<f32>;\n@group(0) @binding(4) var state_out: texture_storage_2d<rgba32float, write>;\n@group(0) @binding(5) var fill: texture_2d<f32>; // spill surface, first level only\n@group(0) @binding(6) var ground_out: texture_storage_2d<rg32float, write>; // (rain mult, strata warp)\n\n// Bilinear fetch at a continuous texel coordinate (texel centres at integer + 0.5), clamped.\nfn bilerp(t: texture_2d<f32>, pos: vec2<f32>, n: i32) -> vec4<f32> {\n    let q = pos - vec2<f32>(0.5);\n    let f = floor(q);\n    let a = q - f;\n    let i = vec2<i32>(f);\n    let v00 = textureLoad(t, clamp_grid(i, n), 0);\n    let v10 = textureLoad(t, clamp_grid(i + vec2<i32>(1, 0), n), 0);\n    let v01 = textureLoad(t, clamp_grid(i + vec2<i32>(0, 1), n), 0);\n    let v11 = textureLoad(t, clamp_grid(i + vec2<i32>(1, 1), n), 0);\n    return mix(mix(v00, v10, a.x), mix(v01, v11, a.x), a.y);\n}\n\n// Cubic B-spline weights for fractional offset t: smooth (C2) and non-interpolating, so grid-scale\n// noise in the coarse level is low-passed instead of being magnified into blocks.\nfn bspline_w(t: f32) -> vec4<f32> {\n    let t2 = t * t;\n    let t3 = t2 * t;\n    return vec4<f32>(\n        (1.0 - 3.0 * t + 3.0 * t2 - t3) / 6.0,\n        (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0,\n        (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0,\n        t3 / 6.0\n    );\n}\n\n// B-spline-filtered (coarse state - coarse base, i.e. the erosion delta) in .x, and filtered\n// water/sediment/loose depth in .y/.z/.w.\nfn bspline_delta(pos: vec2<f32>, n: i32) -> vec4<f32> {\n    let q = pos - vec2<f32>(0.5);\n    let f = floor(q);\n    let a = q - f;\n    let i = vec2<i32>(f);\n    let wx = bspline_w(a.x);\n    let wy = bspline_w(a.y);\n    var acc = vec4<f32>(0.0);\n    for (var y = 0; y < 4; y = y + 1) {\n        for (var x = 0; x < 4; x = x + 1) {\n            let c = clamp_grid(i + vec2<i32>(x - 1, y - 1), n);\n            let s = textureLoad(state_coarse, c, 0);\n            let b = textureLoad(base_coarse, c, 0).x;\n            acc = acc + (wx[x] * wy[y]) * vec4<f32>(s.x - b, s.y, s.z, s.w);\n        }\n    }\n    return acc;\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n    let p = vec2<i32>(gid.xy);\n    let n = i32(P.size);\n    let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / f32(P.size);\n\n    // Rain multiplier: low-frequency noise, resolution independent (uv space), so every level\n    // of the same bake sees the same rain map.\n    let rn = fbm2(uv * P.rain_freq, P.seed + 4099u, 4u, 2.0, 0.5);\n    let rain = clamp(P.rain_base + P.rain_var * rn, 0.05, 4.0);\n\n    let hb = textureLoad(base_fine, p, 0).x;\n    // Strata warp: bends the horizontal rock layers so outcrops are not contour lines.\n    let warp = P.warp_amp * fbm2(uv * P.warp_freq, P.seed + 7177u, 3u, 2.0, 0.5);\n    textureStore(ground_out, p, vec4<f32>(rain, warp, 0.0, 0.0));\n\n    if (P.first == 1u) {\n        // Depression handling: raise every pit floor by up to fill_depth toward the spill\n        // surface; whatever depth is left starts as standing water, so deep basins begin as\n        // lakes at their spill level and overflow through their outlet instead of swallowing\n        // the river. Pits shallower than fill_depth vanish.\n        let depth = max(textureLoad(fill, p, 0).x - hb, 0.0);\n        let raise = min(depth, P.fill_depth);\n        // Filled pits are sediment, so the raise counts as loose material.\n        textureStore(state_out, p, vec4<f32>(hb + raise, depth - raise + P.initial_water, 0.0, P.initial_soil + raise));\n        return;\n    }\n\n    let nc = i32(P.coarse_size);\n    let cpos = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * (f32(P.coarse_size) / f32(P.size));\n    let cs = bspline_delta(cpos, nc);\n    let h = hb + cs.x;\n    textureStore(state_out, p, vec4<f32>(h, max(cs.y, 0.0), max(cs.z, 0.0), max(cs.w, 0.0)));\n}\n",
+	"erode_flux": "// Virtual pipes, step 1: outflow flux to the 4 neighbours.\n//\n//   f_i' = max(0, f_i * (1 - damping) + dt * A * g * dH_i / l),  A = pipe_area * l^2\n//   scaled by K = min(1, water volume / (sum f' * dt)) so a cell never ships more than it has.\n//\n// Open boundary: outside the grid the surface is this cell's bare terrain, so water at the edge\n// drains off the map instead of piling up against an invisible wall.\n// ---- begin common/grid.wgsl ----\n// Grid helpers shared by the bake kernels.\n// Coordinates are texel indices (i32). The grid is square, P.size texels across.\n\nfn in_grid(q: vec2<i32>, n: i32) -> bool {\n    return q.x >= 0 && q.y >= 0 && q.x < n && q.y < n;\n}\n\nfn clamp_grid(q: vec2<i32>, n: i32) -> vec2<i32> {\n    return clamp(q, vec2<i32>(0), vec2<i32>(n - 1));\n}\n\n// Pipe directions, fixed order everywhere: L(-x), R(+x), T(-y), B(+y).\n// Flux textures store outflow in that order: .x=L .y=R .z=T .w=B.\nconst DIR_L = vec2<i32>(-1, 0);\nconst DIR_R = vec2<i32>(1, 0);\nconst DIR_T = vec2<i32>(0, -1);\nconst DIR_B = vec2<i32>(0, 1);\n\n// ---- end common/grid.wgsl ----\n// ---- begin common/erosion_params.wgsl ----\n// One parameter block shared by every per-step bake kernel (erode_*, wind_*, derive_material).\n// Field order must match manifest.json paramSets.erosion; tools/build-shaders.mjs checks it.\n// Units: metres, seconds. Constant for a whole level, so the host uploads it once per level.\n\nstruct ErosionParams {\n    size: u32,\n    seed: u32,\n    flags: u32,\n    rock_count: u32,\n    cell: f32,\n    dt: f32,\n    gravity: f32,\n    pipe_area: f32,\n    flux_damping: f32,\n    rain_rate: f32,\n    evaporation: f32,\n    capacity: f32,\n    erosion: f32,\n    deposition: f32,\n    min_slope: f32,\n    flow_exp: f32,\n    max_erode: f32,\n    max_speed: f32,\n    talus: f32,\n    thermal_rate: f32,\n    creep: f32,\n    strata_thickness: f32,\n    loose_min: f32,\n    wind_dir_x: f32,\n    wind_dir_y: f32,\n    wind_lift: f32,\n    wind_hop: f32,\n    wind_shelter: f32,\n    wind_abrasion: f32,\n    wet_limit: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: ErosionParams;\n\n// ---- end common/erosion_params.wgsl ----\n\n@group(0) @binding(1) var state_in: texture_2d<f32>;\n@group(0) @binding(2) var flux_in: texture_2d<f32>;\n@group(0) @binding(3) var flux_out: texture_storage_2d<rgba32float, write>;\n\nfn surface_at(q: vec2<i32>, n: i32, edge_terrain: f32) -> f32 {\n    if (!in_grid(q, n)) {\n        return edge_terrain;\n    }\n    let s = textureLoad(state_in, q, 0);\n    return s.x + s.y;\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n    let p = vec2<i32>(gid.xy);\n    let n = i32(P.size);\n    let s = textureLoad(state_in, p, 0);\n    let H = s.x + s.y;\n    let f0 = textureLoad(flux_in, p, 0);\n\n    let k = P.dt * P.pipe_area * P.cell * P.gravity; // dt * (pipe_area * l^2) * g / l\n    let keep = 1.0 - P.flux_damping;\n    var f = vec4<f32>(\n        max(0.0, f0.x * keep + k * (H - surface_at(p + DIR_L, n, s.x))),\n        max(0.0, f0.y * keep + k * (H - surface_at(p + DIR_R, n, s.x))),\n        max(0.0, f0.z * keep + k * (H - surface_at(p + DIR_T, n, s.x))),\n        max(0.0, f0.w * keep + k * (H - surface_at(p + DIR_B, n, s.x)))\n    );\n\n    let total = f.x + f.y + f.z + f.w;\n    let volume = max(s.y, 0.0) * P.cell * P.cell;\n    if (total > 0.0) {\n        f = f * min(1.0, volume / (total * P.dt));\n    }\n    textureStore(flux_out, p, f);\n}\n",
+	"erode_water": "// Virtual pipes, step 2: water update, velocity, erosion/deposition, rain.\n//\n//   w' = w + dt * (inflow - outflow) / l^2\n//   C  = capacity * max(sin(slope), min_slope) * q^flow_exp     (stream power; q = |flow| / l,\n//        unit discharge in m^2/s, so thin sheet flow carries little and channels carry a lot)\n//   C > s: erode  min(erosion * erodibility(surface) * (C - s), max_erode) into suspension;\n//          loose material goes first\n//   C < s: deposit deposition * (s - C) as loose material\n// Rain is added after the update so it enters the flux on the next step.\n// ---- begin common/noise.wgsl ----\n// Shared math for all Terraforge kernels.\n// Integer hashing + value noise. Integer-only hashing matters: sin()-based hashes differ between\n// Metal and Vulkan, and the baked stage is supposed to produce the same terrain on both.\n\nfn hash_u32(x: u32) -> u32 {\n    var h = x;\n    h ^= h >> 16u;\n    h *= 0x7feb352du;\n    h ^= h >> 15u;\n    h *= 0x846ca68bu;\n    h ^= h >> 16u;\n    return h;\n}\n\nfn hash_cell(ix: i32, iy: i32, seed: u32) -> u32 {\n    let a = bitcast<u32>(ix) * 0x27d4eb2du;\n    let b = bitcast<u32>(iy) * 0x165667b1u;\n    return hash_u32(a ^ b ^ (seed * 0x9e3779b9u));\n}\n\nfn rand01(ix: i32, iy: i32, seed: u32) -> f32 {\n    // top 24 bits -> [0,1)\n    return f32(hash_cell(ix, iy, seed) >> 8u) * (1.0 / 16777216.0);\n}\n\nfn fade(t: f32) -> f32 {\n    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);\n}\n\n// Value noise in [-1,1].\nfn valnoise(px: f32, py: f32, seed: u32) -> f32 {\n    let fx = floor(px);\n    let fy = floor(py);\n    let ix = i32(fx);\n    let iy = i32(fy);\n    let tx = fade(px - fx);\n    let ty = fade(py - fy);\n    let v00 = rand01(ix, iy, seed);\n    let v10 = rand01(ix + 1, iy, seed);\n    let v01 = rand01(ix, iy + 1, seed);\n    let v11 = rand01(ix + 1, iy + 1, seed);\n    let a = mix(v00, v10, tx);\n    let b = mix(v01, v11, tx);\n    return mix(a, b, ty) * 2.0 - 1.0;\n}\n\n// Fractal Brownian motion in roughly [-1,1].\nfn fbm2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        sum = sum + amp * valnoise(p.x * freq, p.y * freq, seed + i * 1013u);\n        norm = norm + amp;\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return sum / max(norm, 1e-6);\n}\n\n// Ridged multifractal in [0,1]; sharp crests, good for mountain ranges.\nfn ridged2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    var prev = 1.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        var v = 1.0 - abs(valnoise(p.x * freq, p.y * freq, seed + i * 7919u));\n        v = v * v;\n        v = v * prev;\n        sum = sum + amp * v;\n        norm = norm + amp;\n        prev = clamp(v * 1.5, 0.0, 1.0);\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return clamp(sum / max(norm, 1e-6), 0.0, 1.0);\n}\n\n// ---- end common/noise.wgsl ----\n// ---- begin common/grid.wgsl ----\n// Grid helpers shared by the bake kernels.\n// Coordinates are texel indices (i32). The grid is square, P.size texels across.\n\nfn in_grid(q: vec2<i32>, n: i32) -> bool {\n    return q.x >= 0 && q.y >= 0 && q.x < n && q.y < n;\n}\n\nfn clamp_grid(q: vec2<i32>, n: i32) -> vec2<i32> {\n    return clamp(q, vec2<i32>(0), vec2<i32>(n - 1));\n}\n\n// Pipe directions, fixed order everywhere: L(-x), R(+x), T(-y), B(+y).\n// Flux textures store outflow in that order: .x=L .y=R .z=T .w=B.\nconst DIR_L = vec2<i32>(-1, 0);\nconst DIR_R = vec2<i32>(1, 0);\nconst DIR_T = vec2<i32>(0, -1);\nconst DIR_B = vec2<i32>(0, 1);\n\n// ---- end common/grid.wgsl ----\n// ---- begin common/erosion_params.wgsl ----\n// One parameter block shared by every per-step bake kernel (erode_*, wind_*, derive_material).\n// Field order must match manifest.json paramSets.erosion; tools/build-shaders.mjs checks it.\n// Units: metres, seconds. Constant for a whole level, so the host uploads it once per level.\n\nstruct ErosionParams {\n    size: u32,\n    seed: u32,\n    flags: u32,\n    rock_count: u32,\n    cell: f32,\n    dt: f32,\n    gravity: f32,\n    pipe_area: f32,\n    flux_damping: f32,\n    rain_rate: f32,\n    evaporation: f32,\n    capacity: f32,\n    erosion: f32,\n    deposition: f32,\n    min_slope: f32,\n    flow_exp: f32,\n    max_erode: f32,\n    max_speed: f32,\n    talus: f32,\n    thermal_rate: f32,\n    creep: f32,\n    strata_thickness: f32,\n    loose_min: f32,\n    wind_dir_x: f32,\n    wind_dir_y: f32,\n    wind_lift: f32,\n    wind_hop: f32,\n    wind_shelter: f32,\n    wind_abrasion: f32,\n    wet_limit: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: ErosionParams;\n\n// ---- end common/erosion_params.wgsl ----\n// ---- begin common/material.wgsl ----\n// Materials. Needs noise.wgsl (hash_u32) and erosion_params.wgsl (P).\n//\n// The kernel that includes this must declare\n//     @group(0) @binding(N) var<storage, read> MATS: array<vec4<f32>>;\n// (module-scope declarations are order independent in WGSL, so the binding number stays local to\n// each kernel). Record i = (erodibility, talus tan, wind abrasion, cumulative rock pick weight).\n// Id 0 is loose sediment; ids 1..P.rock_count are rock types.\n//\n// Rock is a function of bedrock elevation: horizontal strata of P.strata_thickness metres, bent by\n// a per-texel warp (ground.y). Cutting down through the strata exposes different rock, without\n// storing a 3D volume.\n\nconst MAT_LOOSE: u32 = 0u;\n\nfn rock_at(z: f32, warp: f32) -> u32 {\n    let layer = i32(floor((z + warp) / P.strata_thickness));\n    let r = f32(hash_u32(bitcast<u32>(layer) ^ (P.seed * 0x9e3779b9u)) >> 8u) * (1.0 / 16777216.0);\n    for (var i = 1u; i < P.rock_count; i = i + 1u) {\n        if (r < MATS[i].w) {\n            return i;\n        }\n    }\n    return P.rock_count;\n}\n\n// Surface material from height h, loose depth l and strata warp.\nfn surface_material(h: f32, l: f32, warp: f32) -> u32 {\n    if (l > P.loose_min) {\n        return MAT_LOOSE;\n    }\n    return rock_at(h - l, warp);\n}\n\n// ---- end common/material.wgsl ----\n// ---- begin common/pipes.wgsl ----\n// Virtual-pipe helpers shared by erode_water and erode_advect. Needs grid.wgsl.\n\nfn flux_at(fl: texture_2d<f32>, q: vec2<i32>, n: i32) -> vec4<f32> {\n    if (!in_grid(q, n)) {\n        return vec4<f32>(0.0);\n    }\n    return textureLoad(fl, q, 0);\n}\n\n// Net volumetric flow through a cell along x and y (m^3/s), averaged over its two faces.\n// Inflow from the left neighbour is its R pipe, from the right neighbour its L pipe, etc.\nfn net_flow(fl: texture_2d<f32>, p: vec2<i32>, n: i32) -> vec2<f32> {\n    let f = flux_at(fl, p, n);\n    let fl_l = flux_at(fl, p + DIR_L, n);\n    let fl_r = flux_at(fl, p + DIR_R, n);\n    let fl_t = flux_at(fl, p + DIR_T, n);\n    let fl_b = flux_at(fl, p + DIR_B, n);\n    return vec2<f32>(\n        (fl_l.y - f.x + f.y - fl_r.x) * 0.5,\n        (fl_t.w - f.z + f.w - fl_b.z) * 0.5\n    );\n}\n\n// Total inflow into p from its 4 neighbours (m^3/s).\nfn inflow(fl: texture_2d<f32>, p: vec2<i32>, n: i32) -> f32 {\n    return flux_at(fl, p + DIR_L, n).y\n        + flux_at(fl, p + DIR_R, n).x\n        + flux_at(fl, p + DIR_T, n).w\n        + flux_at(fl, p + DIR_B, n).z;\n}\n\n// Water velocity (m/s) from net flow and mean depth, clamped to max_speed.\nfn velocity(flow: vec2<f32>, depth: f32, cell: f32, max_speed: f32) -> vec2<f32> {\n    let v = flow / (cell * max(depth, 1e-3));\n    let sp = length(v);\n    if (sp > max_speed) {\n        return v * (max_speed / sp);\n    }\n    return v;\n}\n\n// ---- end common/pipes.wgsl ----\n\n@group(0) @binding(1) var state_in: texture_2d<f32>;\n@group(0) @binding(2) var flux: texture_2d<f32>;\n@group(0) @binding(3) var ground: texture_2d<f32>;\n@group(0) @binding(4) var<storage, read> MATS: array<vec4<f32>>;\n@group(0) @binding(5) var state_out: texture_storage_2d<rgba32float, write>;\n\nfn height_at(q: vec2<i32>, n: i32) -> f32 {\n    return textureLoad(state_in, clamp_grid(q, n), 0).x;\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n    let p = vec2<i32>(gid.xy);\n    let n = i32(P.size);\n    let s = textureLoad(state_in, p, 0);\n    let f = textureLoad(flux, p, 0);\n\n    let area = P.cell * P.cell;\n    let outflow = f.x + f.y + f.z + f.w;\n    let w1 = max(s.y + P.dt * (inflow(flux, p, n) - outflow) / area, 0.0);\n    let flow = net_flow(flux, p, n);\n    let q = length(flow) / P.cell;\n\n    // Steepest-descent (upwind) slope over 8 neighbours, not a central difference: central\n    // differences ignore the centre texel, so odd and even texels decouple into a checkerboard,\n    // and 4-neighbour descent etches axis-aligned rills.\n    // Never erode below the lowest neighbour either: that is what digs isolated pits.\n    var drop = 0.0;      // steepest drop per metre\n    var floor_room = 0.0; // height above the lowest neighbour\n    for (var dy = -1; dy <= 1; dy = dy + 1) {\n        for (var dx = -1; dx <= 1; dx = dx + 1) {\n            if (dx == 0 && dy == 0) {\n                continue;\n            }\n            let dh = s.x - height_at(p + vec2<i32>(dx, dy), n);\n            var d = P.cell;\n            if (dx != 0 && dy != 0) {\n                d = P.cell * 1.41421356;\n            }\n            drop = max(drop, dh / d);\n            floor_room = max(floor_room, dh);\n        }\n    }\n    let gx = drop;\n    let gy = 0.0;\n    let g2 = gx * gx + gy * gy;\n    let sin_slope = sqrt(g2 / (1.0 + g2));\n\n    let cap = P.capacity * max(sin_slope, P.min_slope) * pow(q, P.flow_exp);\n\n    let gd = textureLoad(ground, p, 0);\n    var h = s.x;\n    var sed = s.z;\n    var loose = s.w;\n    if (cap > sed) {\n        let k = MATS[surface_material(h, loose, gd.y)].x;\n        let amt = min(min(P.erosion * k * (cap - sed), P.max_erode), floor_room);\n        h = h - amt;\n        sed = sed + amt;\n        loose = max(loose - amt, 0.0);\n    } else {\n        let amt = P.deposition * (sed - cap);\n        h = h + amt;\n        sed = sed - amt;\n        loose = loose + amt;\n    }\n\n    let w2 = w1 + P.rain_rate * gd.x * P.dt;\n    textureStore(state_out, p, vec4<f32>(h, w2, sed, loose));\n}\n",
+	"erode_advect": "// Virtual pipes, step 3: carry suspended sediment with the water, evaporate, and apply\n// hillslope transport (talus + creep).\n//\n// Hillslope transport is fused in here instead of being its own pass: this pass does not move\n// height otherwise, so reading neighbour heights from state_in is exactly what a separate pass\n// would see, and it saves a full read+write of the state every step.\n//\n// Semi-Lagrangian: each texel looks back along its own velocity by dt and bilinearly samples\n// the sediment there. Gather-only. The backtrace is clamped to one texel so it stays local.\n// ---- begin common/noise.wgsl ----\n// Shared math for all Terraforge kernels.\n// Integer hashing + value noise. Integer-only hashing matters: sin()-based hashes differ between\n// Metal and Vulkan, and the baked stage is supposed to produce the same terrain on both.\n\nfn hash_u32(x: u32) -> u32 {\n    var h = x;\n    h ^= h >> 16u;\n    h *= 0x7feb352du;\n    h ^= h >> 15u;\n    h *= 0x846ca68bu;\n    h ^= h >> 16u;\n    return h;\n}\n\nfn hash_cell(ix: i32, iy: i32, seed: u32) -> u32 {\n    let a = bitcast<u32>(ix) * 0x27d4eb2du;\n    let b = bitcast<u32>(iy) * 0x165667b1u;\n    return hash_u32(a ^ b ^ (seed * 0x9e3779b9u));\n}\n\nfn rand01(ix: i32, iy: i32, seed: u32) -> f32 {\n    // top 24 bits -> [0,1)\n    return f32(hash_cell(ix, iy, seed) >> 8u) * (1.0 / 16777216.0);\n}\n\nfn fade(t: f32) -> f32 {\n    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);\n}\n\n// Value noise in [-1,1].\nfn valnoise(px: f32, py: f32, seed: u32) -> f32 {\n    let fx = floor(px);\n    let fy = floor(py);\n    let ix = i32(fx);\n    let iy = i32(fy);\n    let tx = fade(px - fx);\n    let ty = fade(py - fy);\n    let v00 = rand01(ix, iy, seed);\n    let v10 = rand01(ix + 1, iy, seed);\n    let v01 = rand01(ix, iy + 1, seed);\n    let v11 = rand01(ix + 1, iy + 1, seed);\n    let a = mix(v00, v10, tx);\n    let b = mix(v01, v11, tx);\n    return mix(a, b, ty) * 2.0 - 1.0;\n}\n\n// Fractal Brownian motion in roughly [-1,1].\nfn fbm2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        sum = sum + amp * valnoise(p.x * freq, p.y * freq, seed + i * 1013u);\n        norm = norm + amp;\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return sum / max(norm, 1e-6);\n}\n\n// Ridged multifractal in [0,1]; sharp crests, good for mountain ranges.\nfn ridged2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    var prev = 1.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        var v = 1.0 - abs(valnoise(p.x * freq, p.y * freq, seed + i * 7919u));\n        v = v * v;\n        v = v * prev;\n        sum = sum + amp * v;\n        norm = norm + amp;\n        prev = clamp(v * 1.5, 0.0, 1.0);\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return clamp(sum / max(norm, 1e-6), 0.0, 1.0);\n}\n\n// ---- end common/noise.wgsl ----\n// ---- begin common/grid.wgsl ----\n// Grid helpers shared by the bake kernels.\n// Coordinates are texel indices (i32). The grid is square, P.size texels across.\n\nfn in_grid(q: vec2<i32>, n: i32) -> bool {\n    return q.x >= 0 && q.y >= 0 && q.x < n && q.y < n;\n}\n\nfn clamp_grid(q: vec2<i32>, n: i32) -> vec2<i32> {\n    return clamp(q, vec2<i32>(0), vec2<i32>(n - 1));\n}\n\n// Pipe directions, fixed order everywhere: L(-x), R(+x), T(-y), B(+y).\n// Flux textures store outflow in that order: .x=L .y=R .z=T .w=B.\nconst DIR_L = vec2<i32>(-1, 0);\nconst DIR_R = vec2<i32>(1, 0);\nconst DIR_T = vec2<i32>(0, -1);\nconst DIR_B = vec2<i32>(0, 1);\n\n// ---- end common/grid.wgsl ----\n// ---- begin common/erosion_params.wgsl ----\n// One parameter block shared by every per-step bake kernel (erode_*, wind_*, derive_material).\n// Field order must match manifest.json paramSets.erosion; tools/build-shaders.mjs checks it.\n// Units: metres, seconds. Constant for a whole level, so the host uploads it once per level.\n\nstruct ErosionParams {\n    size: u32,\n    seed: u32,\n    flags: u32,\n    rock_count: u32,\n    cell: f32,\n    dt: f32,\n    gravity: f32,\n    pipe_area: f32,\n    flux_damping: f32,\n    rain_rate: f32,\n    evaporation: f32,\n    capacity: f32,\n    erosion: f32,\n    deposition: f32,\n    min_slope: f32,\n    flow_exp: f32,\n    max_erode: f32,\n    max_speed: f32,\n    talus: f32,\n    thermal_rate: f32,\n    creep: f32,\n    strata_thickness: f32,\n    loose_min: f32,\n    wind_dir_x: f32,\n    wind_dir_y: f32,\n    wind_lift: f32,\n    wind_hop: f32,\n    wind_shelter: f32,\n    wind_abrasion: f32,\n    wet_limit: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: ErosionParams;\n\n// ---- end common/erosion_params.wgsl ----\n// ---- begin common/material.wgsl ----\n// Materials. Needs noise.wgsl (hash_u32) and erosion_params.wgsl (P).\n//\n// The kernel that includes this must declare\n//     @group(0) @binding(N) var<storage, read> MATS: array<vec4<f32>>;\n// (module-scope declarations are order independent in WGSL, so the binding number stays local to\n// each kernel). Record i = (erodibility, talus tan, wind abrasion, cumulative rock pick weight).\n// Id 0 is loose sediment; ids 1..P.rock_count are rock types.\n//\n// Rock is a function of bedrock elevation: horizontal strata of P.strata_thickness metres, bent by\n// a per-texel warp (ground.y). Cutting down through the strata exposes different rock, without\n// storing a 3D volume.\n\nconst MAT_LOOSE: u32 = 0u;\n\nfn rock_at(z: f32, warp: f32) -> u32 {\n    let layer = i32(floor((z + warp) / P.strata_thickness));\n    let r = f32(hash_u32(bitcast<u32>(layer) ^ (P.seed * 0x9e3779b9u)) >> 8u) * (1.0 / 16777216.0);\n    for (var i = 1u; i < P.rock_count; i = i + 1u) {\n        if (r < MATS[i].w) {\n            return i;\n        }\n    }\n    return P.rock_count;\n}\n\n// Surface material from height h, loose depth l and strata warp.\nfn surface_material(h: f32, l: f32, warp: f32) -> u32 {\n    if (l > P.loose_min) {\n        return MAT_LOOSE;\n    }\n    return rock_at(h - l, warp);\n}\n\n// ---- end common/material.wgsl ----\n// ---- begin common/pipes.wgsl ----\n// Virtual-pipe helpers shared by erode_water and erode_advect. Needs grid.wgsl.\n\nfn flux_at(fl: texture_2d<f32>, q: vec2<i32>, n: i32) -> vec4<f32> {\n    if (!in_grid(q, n)) {\n        return vec4<f32>(0.0);\n    }\n    return textureLoad(fl, q, 0);\n}\n\n// Net volumetric flow through a cell along x and y (m^3/s), averaged over its two faces.\n// Inflow from the left neighbour is its R pipe, from the right neighbour its L pipe, etc.\nfn net_flow(fl: texture_2d<f32>, p: vec2<i32>, n: i32) -> vec2<f32> {\n    let f = flux_at(fl, p, n);\n    let fl_l = flux_at(fl, p + DIR_L, n);\n    let fl_r = flux_at(fl, p + DIR_R, n);\n    let fl_t = flux_at(fl, p + DIR_T, n);\n    let fl_b = flux_at(fl, p + DIR_B, n);\n    return vec2<f32>(\n        (fl_l.y - f.x + f.y - fl_r.x) * 0.5,\n        (fl_t.w - f.z + f.w - fl_b.z) * 0.5\n    );\n}\n\n// Total inflow into p from its 4 neighbours (m^3/s).\nfn inflow(fl: texture_2d<f32>, p: vec2<i32>, n: i32) -> f32 {\n    return flux_at(fl, p + DIR_L, n).y\n        + flux_at(fl, p + DIR_R, n).x\n        + flux_at(fl, p + DIR_T, n).w\n        + flux_at(fl, p + DIR_B, n).z;\n}\n\n// Water velocity (m/s) from net flow and mean depth, clamped to max_speed.\nfn velocity(flow: vec2<f32>, depth: f32, cell: f32, max_speed: f32) -> vec2<f32> {\n    let v = flow / (cell * max(depth, 1e-3));\n    let sp = length(v);\n    if (sp > max_speed) {\n        return v * (max_speed / sp);\n    }\n    return v;\n}\n\n// ---- end common/pipes.wgsl ----\n// ---- begin common/thermal.wgsl ----\n// Hillslope transport, gather form. Needs grid, erosion_params, noise and material.\n//\n// Two terms on height:\n//   talus slumping: every neighbour pair exchanges max(0, |h_a - h_b| - talus_pair * dist) downhill,\n//                   talus_pair = P.talus * talus of the *higher* texel's surface material\n//   creep:          linear diffusion (4-neighbour Laplacian), damps grid-scale rills\n// Both terms are antisymmetric per pair (both texels pick the same \"higher\" texel, so they agree on\n// talus_pair), so material is conserved and the result does not depend on dispatch order.\n// Moved material is loose: gains add to L, losses come out of L first, then bedrock.\n// Returns (dh, dL) for texel p.\nfn hillslope(st: texture_2d<f32>, gr: texture_2d<f32>, p: vec2<i32>, n: i32, h: f32, l: f32, warp: f32) -> vec2<f32> {\n    let my_talus = MATS[surface_material(h, l, warp)].y;\n    var gain = 0.0;\n    var loss = 0.0;\n    var lap = 0.0;\n    for (var dy = -1; dy <= 1; dy = dy + 1) {\n        for (var dx = -1; dx <= 1; dx = dx + 1) {\n            if (dx == 0 && dy == 0) {\n                continue;\n            }\n            let q = p + vec2<i32>(dx, dy);\n            if (!in_grid(q, n)) {\n                continue;\n            }\n            let sn = textureLoad(st, q, 0);\n            let hn = sn.x;\n            var d = P.cell;\n            if (dx != 0 && dy != 0) {\n                d = P.cell * 1.41421356;\n            } else {\n                lap = lap + (hn - h);\n            }\n            if (hn > h) {\n                // Cheap reject first: MATS[0] (loose) has the lowest talus by convention, so if the\n                // drop is under that, no material can slump; skips the strata lookup on most texels.\n                if (hn - h > P.talus * MATS[0].y * d) {\n                    let tn = MATS[surface_material(hn, sn.w, textureLoad(gr, q, 0).y)].y;\n                    gain = gain + max(hn - h - P.talus * tn * d, 0.0);\n                }\n            } else {\n                loss = loss + max(h - hn - P.talus * my_talus * d, 0.0);\n            }\n        }\n    }\n    // 1/16 keeps the explicit talus update stable with 8 neighbours; creep <= 0.25 likewise.\n    let k = P.thermal_rate * 0.0625;\n    let creep = lap * P.creep;\n    let g = gain * k + max(creep, 0.0);\n    let o = loss * k + max(-creep, 0.0);\n    let dl = g - min(o, l + g);\n    return vec2<f32>(g - o, dl);\n}\n\n// ---- end common/thermal.wgsl ----\n\n@group(0) @binding(1) var state_in: texture_2d<f32>;\n@group(0) @binding(2) var flux: texture_2d<f32>;\n@group(0) @binding(3) var ground: texture_2d<f32>;\n@group(0) @binding(4) var<storage, read> MATS: array<vec4<f32>>;\n@group(0) @binding(5) var state_out: texture_storage_2d<rgba32float, write>;\n\nfn sed_at(q: vec2<i32>, n: i32) -> f32 {\n    return textureLoad(state_in, clamp_grid(q, n), 0).z;\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n    let p = vec2<i32>(gid.xy);\n    let n = i32(P.size);\n    let s = textureLoad(state_in, p, 0);\n\n    let v = velocity(net_flow(flux, p, n), s.y, P.cell, P.max_speed);\n    var back = v * (P.dt / P.cell);\n    let bl = length(back);\n    if (bl > 1.0) {\n        back = back / bl;\n    }\n    let src = vec2<f32>(p) - back;\n    let f0 = floor(src);\n    let a = src - f0;\n    let i = vec2<i32>(f0);\n    let s00 = sed_at(i, n);\n    let s10 = sed_at(i + vec2<i32>(1, 0), n);\n    let s01 = sed_at(i + vec2<i32>(0, 1), n);\n    let s11 = sed_at(i + vec2<i32>(1, 1), n);\n    let sed = mix(mix(s00, s10, a.x), mix(s01, s11, a.x), a.y);\n\n    let w = s.y * max(1.0 - P.evaporation * P.dt, 0.0);\n    let hs = hillslope(state_in, ground, p, n, s.x, s.w, textureLoad(ground, p, 0).y);\n    textureStore(state_out, p, vec4<f32>(s.x + hs.x, w, sed, max(s.w + hs.y, 0.0)));\n}\n",
+	"wind_lift": "// Aeolian transport, pass 1: how much material leaves each texel this wind step.\n//\n//   exposure = max(0, 1 + wind_shelter_slope * dot(grad h, wind))   windward slopes catch more wind\n//   shelter  = clamp(1 - (h_upwind - h) / (hop * cell), 0, 1)      lee of a ridge is calm\n//   lift     = min(L, wind_lift * exposure * shelter)               loose material only\n//   abrade   = wind_abrasion * abrasion(rock) * windward * shelter  exposed rock -> sand\n// Wet ground (water > wet_limit) does not blow.\n// Output rg: (total leaving, part taken from loose). Gather-only: writes its own texel.\n// ---- begin common/noise.wgsl ----\n// Shared math for all Terraforge kernels.\n// Integer hashing + value noise. Integer-only hashing matters: sin()-based hashes differ between\n// Metal and Vulkan, and the baked stage is supposed to produce the same terrain on both.\n\nfn hash_u32(x: u32) -> u32 {\n    var h = x;\n    h ^= h >> 16u;\n    h *= 0x7feb352du;\n    h ^= h >> 15u;\n    h *= 0x846ca68bu;\n    h ^= h >> 16u;\n    return h;\n}\n\nfn hash_cell(ix: i32, iy: i32, seed: u32) -> u32 {\n    let a = bitcast<u32>(ix) * 0x27d4eb2du;\n    let b = bitcast<u32>(iy) * 0x165667b1u;\n    return hash_u32(a ^ b ^ (seed * 0x9e3779b9u));\n}\n\nfn rand01(ix: i32, iy: i32, seed: u32) -> f32 {\n    // top 24 bits -> [0,1)\n    return f32(hash_cell(ix, iy, seed) >> 8u) * (1.0 / 16777216.0);\n}\n\nfn fade(t: f32) -> f32 {\n    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);\n}\n\n// Value noise in [-1,1].\nfn valnoise(px: f32, py: f32, seed: u32) -> f32 {\n    let fx = floor(px);\n    let fy = floor(py);\n    let ix = i32(fx);\n    let iy = i32(fy);\n    let tx = fade(px - fx);\n    let ty = fade(py - fy);\n    let v00 = rand01(ix, iy, seed);\n    let v10 = rand01(ix + 1, iy, seed);\n    let v01 = rand01(ix, iy + 1, seed);\n    let v11 = rand01(ix + 1, iy + 1, seed);\n    let a = mix(v00, v10, tx);\n    let b = mix(v01, v11, tx);\n    return mix(a, b, ty) * 2.0 - 1.0;\n}\n\n// Fractal Brownian motion in roughly [-1,1].\nfn fbm2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        sum = sum + amp * valnoise(p.x * freq, p.y * freq, seed + i * 1013u);\n        norm = norm + amp;\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return sum / max(norm, 1e-6);\n}\n\n// Ridged multifractal in [0,1]; sharp crests, good for mountain ranges.\nfn ridged2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    var prev = 1.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        var v = 1.0 - abs(valnoise(p.x * freq, p.y * freq, seed + i * 7919u));\n        v = v * v;\n        v = v * prev;\n        sum = sum + amp * v;\n        norm = norm + amp;\n        prev = clamp(v * 1.5, 0.0, 1.0);\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return clamp(sum / max(norm, 1e-6), 0.0, 1.0);\n}\n\n// ---- end common/noise.wgsl ----\n// ---- begin common/grid.wgsl ----\n// Grid helpers shared by the bake kernels.\n// Coordinates are texel indices (i32). The grid is square, P.size texels across.\n\nfn in_grid(q: vec2<i32>, n: i32) -> bool {\n    return q.x >= 0 && q.y >= 0 && q.x < n && q.y < n;\n}\n\nfn clamp_grid(q: vec2<i32>, n: i32) -> vec2<i32> {\n    return clamp(q, vec2<i32>(0), vec2<i32>(n - 1));\n}\n\n// Pipe directions, fixed order everywhere: L(-x), R(+x), T(-y), B(+y).\n// Flux textures store outflow in that order: .x=L .y=R .z=T .w=B.\nconst DIR_L = vec2<i32>(-1, 0);\nconst DIR_R = vec2<i32>(1, 0);\nconst DIR_T = vec2<i32>(0, -1);\nconst DIR_B = vec2<i32>(0, 1);\n\n// ---- end common/grid.wgsl ----\n// ---- begin common/erosion_params.wgsl ----\n// One parameter block shared by every per-step bake kernel (erode_*, wind_*, derive_material).\n// Field order must match manifest.json paramSets.erosion; tools/build-shaders.mjs checks it.\n// Units: metres, seconds. Constant for a whole level, so the host uploads it once per level.\n\nstruct ErosionParams {\n    size: u32,\n    seed: u32,\n    flags: u32,\n    rock_count: u32,\n    cell: f32,\n    dt: f32,\n    gravity: f32,\n    pipe_area: f32,\n    flux_damping: f32,\n    rain_rate: f32,\n    evaporation: f32,\n    capacity: f32,\n    erosion: f32,\n    deposition: f32,\n    min_slope: f32,\n    flow_exp: f32,\n    max_erode: f32,\n    max_speed: f32,\n    talus: f32,\n    thermal_rate: f32,\n    creep: f32,\n    strata_thickness: f32,\n    loose_min: f32,\n    wind_dir_x: f32,\n    wind_dir_y: f32,\n    wind_lift: f32,\n    wind_hop: f32,\n    wind_shelter: f32,\n    wind_abrasion: f32,\n    wet_limit: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: ErosionParams;\n\n// ---- end common/erosion_params.wgsl ----\n// ---- begin common/material.wgsl ----\n// Materials. Needs noise.wgsl (hash_u32) and erosion_params.wgsl (P).\n//\n// The kernel that includes this must declare\n//     @group(0) @binding(N) var<storage, read> MATS: array<vec4<f32>>;\n// (module-scope declarations are order independent in WGSL, so the binding number stays local to\n// each kernel). Record i = (erodibility, talus tan, wind abrasion, cumulative rock pick weight).\n// Id 0 is loose sediment; ids 1..P.rock_count are rock types.\n//\n// Rock is a function of bedrock elevation: horizontal strata of P.strata_thickness metres, bent by\n// a per-texel warp (ground.y). Cutting down through the strata exposes different rock, without\n// storing a 3D volume.\n\nconst MAT_LOOSE: u32 = 0u;\n\nfn rock_at(z: f32, warp: f32) -> u32 {\n    let layer = i32(floor((z + warp) / P.strata_thickness));\n    let r = f32(hash_u32(bitcast<u32>(layer) ^ (P.seed * 0x9e3779b9u)) >> 8u) * (1.0 / 16777216.0);\n    for (var i = 1u; i < P.rock_count; i = i + 1u) {\n        if (r < MATS[i].w) {\n            return i;\n        }\n    }\n    return P.rock_count;\n}\n\n// Surface material from height h, loose depth l and strata warp.\nfn surface_material(h: f32, l: f32, warp: f32) -> u32 {\n    if (l > P.loose_min) {\n        return MAT_LOOSE;\n    }\n    return rock_at(h - l, warp);\n}\n\n// ---- end common/material.wgsl ----\n\n@group(0) @binding(1) var state_in: texture_2d<f32>;\n@group(0) @binding(2) var ground: texture_2d<f32>;\n@group(0) @binding(3) var<storage, read> MATS: array<vec4<f32>>;\n@group(0) @binding(4) var lift_out: texture_storage_2d<rg32float, write>;\n\nfn h_at(q: vec2<i32>, n: i32) -> f32 {\n    return textureLoad(state_in, clamp_grid(q, n), 0).x;\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n    let p = vec2<i32>(gid.xy);\n    let n = i32(P.size);\n    let s = textureLoad(state_in, p, 0);\n    if (s.y > P.wet_limit || P.wind_lift <= 0.0) {\n        textureStore(lift_out, p, vec4<f32>(0.0));\n        return;\n    }\n    let wind = vec2<f32>(P.wind_dir_x, P.wind_dir_y);\n    let gx = (h_at(p + DIR_R, n) - h_at(p + DIR_L, n)) / (2.0 * P.cell);\n    let gy = (h_at(p + DIR_B, n) - h_at(p + DIR_T, n)) / (2.0 * P.cell);\n    let along = dot(vec2<f32>(gx, gy), wind); // > 0: ground rises into the wind (windward)\n    let exposure = max(0.0, 1.0 + 4.0 * along);\n\n    // One upwind sample a hop away: if it is higher than us, we are in its lee.\n    let up = vec2<i32>(round(vec2<f32>(p) - wind * P.wind_hop * 2.0));\n    let rise = h_at(up, n) - s.x;\n    let shelter = clamp(1.0 - rise / (P.wind_shelter * P.wind_hop * 2.0 * P.cell), 0.0, 1.0);\n\n    let loose = min(s.w, P.wind_lift * exposure * shelter);\n    var abrade = 0.0;\n    if (s.w <= P.loose_min) {\n        let m = surface_material(s.x, s.w, textureLoad(ground, p, 0).y);\n        abrade = P.wind_abrasion * MATS[m].z * max(along, 0.0) * shelter;\n    }\n    textureStore(lift_out, p, vec4<f32>(loose + abrade, loose, 0.0, 0.0));\n}\n",
+	"wind_settle": "// Aeolian transport, pass 2: material lands wind_hop texels downwind of where it lifted.\n//\n// Gather form: each texel loses its own lift and receives the lift field sampled (bilinearly)\n// wind_hop texels upwind. Bilinear weights sum to 1, so mass is conserved away from the edges;\n// material blowing off the upwind border is simply lost, nothing blows in from outside.\n// Landed material is loose.\n// ---- begin common/grid.wgsl ----\n// Grid helpers shared by the bake kernels.\n// Coordinates are texel indices (i32). The grid is square, P.size texels across.\n\nfn in_grid(q: vec2<i32>, n: i32) -> bool {\n    return q.x >= 0 && q.y >= 0 && q.x < n && q.y < n;\n}\n\nfn clamp_grid(q: vec2<i32>, n: i32) -> vec2<i32> {\n    return clamp(q, vec2<i32>(0), vec2<i32>(n - 1));\n}\n\n// Pipe directions, fixed order everywhere: L(-x), R(+x), T(-y), B(+y).\n// Flux textures store outflow in that order: .x=L .y=R .z=T .w=B.\nconst DIR_L = vec2<i32>(-1, 0);\nconst DIR_R = vec2<i32>(1, 0);\nconst DIR_T = vec2<i32>(0, -1);\nconst DIR_B = vec2<i32>(0, 1);\n\n// ---- end common/grid.wgsl ----\n// ---- begin common/erosion_params.wgsl ----\n// One parameter block shared by every per-step bake kernel (erode_*, wind_*, derive_material).\n// Field order must match manifest.json paramSets.erosion; tools/build-shaders.mjs checks it.\n// Units: metres, seconds. Constant for a whole level, so the host uploads it once per level.\n\nstruct ErosionParams {\n    size: u32,\n    seed: u32,\n    flags: u32,\n    rock_count: u32,\n    cell: f32,\n    dt: f32,\n    gravity: f32,\n    pipe_area: f32,\n    flux_damping: f32,\n    rain_rate: f32,\n    evaporation: f32,\n    capacity: f32,\n    erosion: f32,\n    deposition: f32,\n    min_slope: f32,\n    flow_exp: f32,\n    max_erode: f32,\n    max_speed: f32,\n    talus: f32,\n    thermal_rate: f32,\n    creep: f32,\n    strata_thickness: f32,\n    loose_min: f32,\n    wind_dir_x: f32,\n    wind_dir_y: f32,\n    wind_lift: f32,\n    wind_hop: f32,\n    wind_shelter: f32,\n    wind_abrasion: f32,\n    wet_limit: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: ErosionParams;\n\n// ---- end common/erosion_params.wgsl ----\n\n@group(0) @binding(1) var state_in: texture_2d<f32>;\n@group(0) @binding(2) var lift: texture_2d<f32>;\n@group(0) @binding(3) var state_out: texture_storage_2d<rgba32float, write>;\n\nfn lift_at(q: vec2<i32>, n: i32) -> f32 {\n    if (!in_grid(q, n)) {\n        return 0.0;\n    }\n    return textureLoad(lift, q, 0).x;\n}\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n    let p = vec2<i32>(gid.xy);\n    let n = i32(P.size);\n    let s = textureLoad(state_in, p, 0);\n    let own = textureLoad(lift, p, 0).xy;\n\n    let src = vec2<f32>(p) - vec2<f32>(P.wind_dir_x, P.wind_dir_y) * P.wind_hop;\n    let f = floor(src);\n    let a = src - f;\n    let i = vec2<i32>(f);\n    let land = mix(\n        mix(lift_at(i, n), lift_at(i + vec2<i32>(1, 0), n), a.x),\n        mix(lift_at(i + vec2<i32>(0, 1), n), lift_at(i + vec2<i32>(1, 1), n), a.x),\n        a.y\n    );\n    let h = s.x - own.x + land;\n    let l = max(s.w - own.y, 0.0) + land;\n    textureStore(state_out, p, vec4<f32>(h, s.y, s.z, l));\n}\n",
+	"derive_material": "// Material cache: the per-texel output the realtime layers and renderers read.\n//   r = surface material id / 255, g = loose depth / 8 m, b = water depth / 4 m, a = 1\n// rgba8unorm because 8-bit storage in WebGPU means rgba8*; ids fit in a byte.\n// ---- begin common/noise.wgsl ----\n// Shared math for all Terraforge kernels.\n// Integer hashing + value noise. Integer-only hashing matters: sin()-based hashes differ between\n// Metal and Vulkan, and the baked stage is supposed to produce the same terrain on both.\n\nfn hash_u32(x: u32) -> u32 {\n    var h = x;\n    h ^= h >> 16u;\n    h *= 0x7feb352du;\n    h ^= h >> 15u;\n    h *= 0x846ca68bu;\n    h ^= h >> 16u;\n    return h;\n}\n\nfn hash_cell(ix: i32, iy: i32, seed: u32) -> u32 {\n    let a = bitcast<u32>(ix) * 0x27d4eb2du;\n    let b = bitcast<u32>(iy) * 0x165667b1u;\n    return hash_u32(a ^ b ^ (seed * 0x9e3779b9u));\n}\n\nfn rand01(ix: i32, iy: i32, seed: u32) -> f32 {\n    // top 24 bits -> [0,1)\n    return f32(hash_cell(ix, iy, seed) >> 8u) * (1.0 / 16777216.0);\n}\n\nfn fade(t: f32) -> f32 {\n    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);\n}\n\n// Value noise in [-1,1].\nfn valnoise(px: f32, py: f32, seed: u32) -> f32 {\n    let fx = floor(px);\n    let fy = floor(py);\n    let ix = i32(fx);\n    let iy = i32(fy);\n    let tx = fade(px - fx);\n    let ty = fade(py - fy);\n    let v00 = rand01(ix, iy, seed);\n    let v10 = rand01(ix + 1, iy, seed);\n    let v01 = rand01(ix, iy + 1, seed);\n    let v11 = rand01(ix + 1, iy + 1, seed);\n    let a = mix(v00, v10, tx);\n    let b = mix(v01, v11, tx);\n    return mix(a, b, ty) * 2.0 - 1.0;\n}\n\n// Fractal Brownian motion in roughly [-1,1].\nfn fbm2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        sum = sum + amp * valnoise(p.x * freq, p.y * freq, seed + i * 1013u);\n        norm = norm + amp;\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return sum / max(norm, 1e-6);\n}\n\n// Ridged multifractal in [0,1]; sharp crests, good for mountain ranges.\nfn ridged2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) -> f32 {\n    var amp = 1.0;\n    var freq = 1.0;\n    var norm = 0.0;\n    var sum = 0.0;\n    var prev = 1.0;\n    let n = min(octaves, 12u);\n    for (var i = 0u; i < n; i = i + 1u) {\n        var v = 1.0 - abs(valnoise(p.x * freq, p.y * freq, seed + i * 7919u));\n        v = v * v;\n        v = v * prev;\n        sum = sum + amp * v;\n        norm = norm + amp;\n        prev = clamp(v * 1.5, 0.0, 1.0);\n        amp = amp * gain;\n        freq = freq * lacunarity;\n    }\n    return clamp(sum / max(norm, 1e-6), 0.0, 1.0);\n}\n\n// ---- end common/noise.wgsl ----\n// ---- begin common/grid.wgsl ----\n// Grid helpers shared by the bake kernels.\n// Coordinates are texel indices (i32). The grid is square, P.size texels across.\n\nfn in_grid(q: vec2<i32>, n: i32) -> bool {\n    return q.x >= 0 && q.y >= 0 && q.x < n && q.y < n;\n}\n\nfn clamp_grid(q: vec2<i32>, n: i32) -> vec2<i32> {\n    return clamp(q, vec2<i32>(0), vec2<i32>(n - 1));\n}\n\n// Pipe directions, fixed order everywhere: L(-x), R(+x), T(-y), B(+y).\n// Flux textures store outflow in that order: .x=L .y=R .z=T .w=B.\nconst DIR_L = vec2<i32>(-1, 0);\nconst DIR_R = vec2<i32>(1, 0);\nconst DIR_T = vec2<i32>(0, -1);\nconst DIR_B = vec2<i32>(0, 1);\n\n// ---- end common/grid.wgsl ----\n// ---- begin common/erosion_params.wgsl ----\n// One parameter block shared by every per-step bake kernel (erode_*, wind_*, derive_material).\n// Field order must match manifest.json paramSets.erosion; tools/build-shaders.mjs checks it.\n// Units: metres, seconds. Constant for a whole level, so the host uploads it once per level.\n\nstruct ErosionParams {\n    size: u32,\n    seed: u32,\n    flags: u32,\n    rock_count: u32,\n    cell: f32,\n    dt: f32,\n    gravity: f32,\n    pipe_area: f32,\n    flux_damping: f32,\n    rain_rate: f32,\n    evaporation: f32,\n    capacity: f32,\n    erosion: f32,\n    deposition: f32,\n    min_slope: f32,\n    flow_exp: f32,\n    max_erode: f32,\n    max_speed: f32,\n    talus: f32,\n    thermal_rate: f32,\n    creep: f32,\n    strata_thickness: f32,\n    loose_min: f32,\n    wind_dir_x: f32,\n    wind_dir_y: f32,\n    wind_lift: f32,\n    wind_hop: f32,\n    wind_shelter: f32,\n    wind_abrasion: f32,\n    wet_limit: f32,\n};\n\n@group(0) @binding(0) var<uniform> P: ErosionParams;\n\n// ---- end common/erosion_params.wgsl ----\n// ---- begin common/material.wgsl ----\n// Materials. Needs noise.wgsl (hash_u32) and erosion_params.wgsl (P).\n//\n// The kernel that includes this must declare\n//     @group(0) @binding(N) var<storage, read> MATS: array<vec4<f32>>;\n// (module-scope declarations are order independent in WGSL, so the binding number stays local to\n// each kernel). Record i = (erodibility, talus tan, wind abrasion, cumulative rock pick weight).\n// Id 0 is loose sediment; ids 1..P.rock_count are rock types.\n//\n// Rock is a function of bedrock elevation: horizontal strata of P.strata_thickness metres, bent by\n// a per-texel warp (ground.y). Cutting down through the strata exposes different rock, without\n// storing a 3D volume.\n\nconst MAT_LOOSE: u32 = 0u;\n\nfn rock_at(z: f32, warp: f32) -> u32 {\n    let layer = i32(floor((z + warp) / P.strata_thickness));\n    let r = f32(hash_u32(bitcast<u32>(layer) ^ (P.seed * 0x9e3779b9u)) >> 8u) * (1.0 / 16777216.0);\n    for (var i = 1u; i < P.rock_count; i = i + 1u) {\n        if (r < MATS[i].w) {\n            return i;\n        }\n    }\n    return P.rock_count;\n}\n\n// Surface material from height h, loose depth l and strata warp.\nfn surface_material(h: f32, l: f32, warp: f32) -> u32 {\n    if (l > P.loose_min) {\n        return MAT_LOOSE;\n    }\n    return rock_at(h - l, warp);\n}\n\n// ---- end common/material.wgsl ----\n\n@group(0) @binding(1) var state_in: texture_2d<f32>;\n@group(0) @binding(2) var ground: texture_2d<f32>;\n@group(0) @binding(3) var<storage, read> MATS: array<vec4<f32>>;\n@group(0) @binding(4) var mat_out: texture_storage_2d<rgba8unorm, write>;\n\n@compute @workgroup_size(8, 8, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x >= P.size || gid.y >= P.size) {\n        return;\n    }\n    let p = vec2<i32>(gid.xy);\n    let s = textureLoad(state_in, p, 0);\n    let m = surface_material(s.x, s.w, textureLoad(ground, p, 0).y);\n    textureStore(mat_out, p, vec4<f32>(f32(m) / 255.0, clamp(s.w / 8.0, 0.0, 1.0), clamp(s.y / 4.0, 0.0, 1.0), 1.0));\n}\n"
 };
 export const manifest = {
 	"version": 1,
-	"generatedAt": "2026-12-03T18:42:10.490Z",
+	"generatedAt": "2026-12-03T18:52:03.643Z",
 	"kernels": {
 		"base_height": {
 			"entry": "main",
@@ -387,6 +390,14 @@ export const manifest = {
 					"name": "fill",
 					"sampleType": "unfilterable-float",
 					"dimension": "2d"
+				},
+				{
+					"binding": 6,
+					"kind": "storage_texture",
+					"name": "ground_out",
+					"format": "rg32float",
+					"access": "write",
+					"dimension": "2d"
 				}
 			],
 			"params": [
@@ -452,9 +463,37 @@ export const manifest = {
 					"wgslType": "f32",
 					"offset": 32,
 					"size": 4
+				},
+				{
+					"name": "initial_soil",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 36,
+					"size": 4
+				},
+				{
+					"name": "warp_amp",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 40,
+					"size": 4
+				},
+				{
+					"name": "warp_freq",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 44,
+					"size": 4
+				},
+				{
+					"name": "reserved",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 48,
+					"size": 4
 				}
 			],
-			"paramsBytes": 48,
+			"paramsBytes": 64,
 			"paramSet": null,
 			"source": "kernels/level_init.wgsl"
 		},
@@ -522,7 +561,7 @@ export const manifest = {
 					"size": 4
 				},
 				{
-					"name": "reserved",
+					"name": "rock_count",
 					"type": "u32",
 					"wgslType": "u32",
 					"offset": 12,
@@ -646,9 +685,72 @@ export const manifest = {
 					"wgslType": "f32",
 					"offset": 80,
 					"size": 4
+				},
+				{
+					"name": "strata_thickness",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 84,
+					"size": 4
+				},
+				{
+					"name": "loose_min",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 88,
+					"size": 4
+				},
+				{
+					"name": "wind_dir_x",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 92,
+					"size": 4
+				},
+				{
+					"name": "wind_dir_y",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 96,
+					"size": 4
+				},
+				{
+					"name": "wind_lift",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 100,
+					"size": 4
+				},
+				{
+					"name": "wind_hop",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 104,
+					"size": 4
+				},
+				{
+					"name": "wind_shelter",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 108,
+					"size": 4
+				},
+				{
+					"name": "wind_abrasion",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 112,
+					"size": 4
+				},
+				{
+					"name": "wet_limit",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 116,
+					"size": 4
 				}
 			],
-			"paramsBytes": 96,
+			"paramsBytes": 128,
 			"paramSet": "erosion",
 			"source": "kernels/erode_flux.wgsl"
 		},
@@ -686,6 +788,19 @@ export const manifest = {
 				},
 				{
 					"binding": 3,
+					"kind": "texture",
+					"name": "ground",
+					"sampleType": "unfilterable-float",
+					"dimension": "2d"
+				},
+				{
+					"binding": 4,
+					"kind": "storage_buffer",
+					"name": "MATS",
+					"access": "read"
+				},
+				{
+					"binding": 5,
 					"kind": "storage_texture",
 					"name": "state_out",
 					"format": "rgba32float",
@@ -716,7 +831,7 @@ export const manifest = {
 					"size": 4
 				},
 				{
-					"name": "reserved",
+					"name": "rock_count",
 					"type": "u32",
 					"wgslType": "u32",
 					"offset": 12,
@@ -840,9 +955,72 @@ export const manifest = {
 					"wgslType": "f32",
 					"offset": 80,
 					"size": 4
+				},
+				{
+					"name": "strata_thickness",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 84,
+					"size": 4
+				},
+				{
+					"name": "loose_min",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 88,
+					"size": 4
+				},
+				{
+					"name": "wind_dir_x",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 92,
+					"size": 4
+				},
+				{
+					"name": "wind_dir_y",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 96,
+					"size": 4
+				},
+				{
+					"name": "wind_lift",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 100,
+					"size": 4
+				},
+				{
+					"name": "wind_hop",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 104,
+					"size": 4
+				},
+				{
+					"name": "wind_shelter",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 108,
+					"size": 4
+				},
+				{
+					"name": "wind_abrasion",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 112,
+					"size": 4
+				},
+				{
+					"name": "wet_limit",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 116,
+					"size": 4
 				}
 			],
-			"paramsBytes": 96,
+			"paramsBytes": 128,
 			"paramSet": "erosion",
 			"source": "kernels/erode_water.wgsl"
 		},
@@ -880,6 +1058,19 @@ export const manifest = {
 				},
 				{
 					"binding": 3,
+					"kind": "texture",
+					"name": "ground",
+					"sampleType": "unfilterable-float",
+					"dimension": "2d"
+				},
+				{
+					"binding": 4,
+					"kind": "storage_buffer",
+					"name": "MATS",
+					"access": "read"
+				},
+				{
+					"binding": 5,
 					"kind": "storage_texture",
 					"name": "state_out",
 					"format": "rgba32float",
@@ -910,7 +1101,7 @@ export const manifest = {
 					"size": 4
 				},
 				{
-					"name": "reserved",
+					"name": "rock_count",
 					"type": "u32",
 					"wgslType": "u32",
 					"offset": 12,
@@ -1034,11 +1225,857 @@ export const manifest = {
 					"wgslType": "f32",
 					"offset": 80,
 					"size": 4
+				},
+				{
+					"name": "strata_thickness",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 84,
+					"size": 4
+				},
+				{
+					"name": "loose_min",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 88,
+					"size": 4
+				},
+				{
+					"name": "wind_dir_x",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 92,
+					"size": 4
+				},
+				{
+					"name": "wind_dir_y",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 96,
+					"size": 4
+				},
+				{
+					"name": "wind_lift",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 100,
+					"size": 4
+				},
+				{
+					"name": "wind_hop",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 104,
+					"size": 4
+				},
+				{
+					"name": "wind_shelter",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 108,
+					"size": 4
+				},
+				{
+					"name": "wind_abrasion",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 112,
+					"size": 4
+				},
+				{
+					"name": "wet_limit",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 116,
+					"size": 4
 				}
 			],
-			"paramsBytes": 96,
+			"paramsBytes": 128,
 			"paramSet": "erosion",
 			"source": "kernels/erode_advect.wgsl"
+		},
+		"wind_lift": {
+			"entry": "main",
+			"workgroup": [
+				8,
+				8,
+				1
+			],
+			"dispatch": {
+				"mode": "grid",
+				"size_param": "size"
+			},
+			"bindings": [
+				{
+					"binding": 0,
+					"kind": "uniform",
+					"name": "P",
+					"struct": "ErosionParams"
+				},
+				{
+					"binding": 1,
+					"kind": "texture",
+					"name": "state_in",
+					"sampleType": "unfilterable-float",
+					"dimension": "2d"
+				},
+				{
+					"binding": 2,
+					"kind": "texture",
+					"name": "ground",
+					"sampleType": "unfilterable-float",
+					"dimension": "2d"
+				},
+				{
+					"binding": 3,
+					"kind": "storage_buffer",
+					"name": "MATS",
+					"access": "read"
+				},
+				{
+					"binding": 4,
+					"kind": "storage_texture",
+					"name": "lift_out",
+					"format": "rg32float",
+					"access": "write",
+					"dimension": "2d"
+				}
+			],
+			"params": [
+				{
+					"name": "size",
+					"type": "u32",
+					"wgslType": "u32",
+					"offset": 0,
+					"size": 4
+				},
+				{
+					"name": "seed",
+					"type": "u32",
+					"wgslType": "u32",
+					"offset": 4,
+					"size": 4
+				},
+				{
+					"name": "flags",
+					"type": "u32",
+					"wgslType": "u32",
+					"offset": 8,
+					"size": 4
+				},
+				{
+					"name": "rock_count",
+					"type": "u32",
+					"wgslType": "u32",
+					"offset": 12,
+					"size": 4
+				},
+				{
+					"name": "cell",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 16,
+					"size": 4
+				},
+				{
+					"name": "dt",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 20,
+					"size": 4
+				},
+				{
+					"name": "gravity",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 24,
+					"size": 4
+				},
+				{
+					"name": "pipe_area",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 28,
+					"size": 4
+				},
+				{
+					"name": "flux_damping",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 32,
+					"size": 4
+				},
+				{
+					"name": "rain_rate",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 36,
+					"size": 4
+				},
+				{
+					"name": "evaporation",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 40,
+					"size": 4
+				},
+				{
+					"name": "capacity",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 44,
+					"size": 4
+				},
+				{
+					"name": "erosion",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 48,
+					"size": 4
+				},
+				{
+					"name": "deposition",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 52,
+					"size": 4
+				},
+				{
+					"name": "min_slope",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 56,
+					"size": 4
+				},
+				{
+					"name": "flow_exp",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 60,
+					"size": 4
+				},
+				{
+					"name": "max_erode",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 64,
+					"size": 4
+				},
+				{
+					"name": "max_speed",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 68,
+					"size": 4
+				},
+				{
+					"name": "talus",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 72,
+					"size": 4
+				},
+				{
+					"name": "thermal_rate",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 76,
+					"size": 4
+				},
+				{
+					"name": "creep",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 80,
+					"size": 4
+				},
+				{
+					"name": "strata_thickness",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 84,
+					"size": 4
+				},
+				{
+					"name": "loose_min",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 88,
+					"size": 4
+				},
+				{
+					"name": "wind_dir_x",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 92,
+					"size": 4
+				},
+				{
+					"name": "wind_dir_y",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 96,
+					"size": 4
+				},
+				{
+					"name": "wind_lift",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 100,
+					"size": 4
+				},
+				{
+					"name": "wind_hop",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 104,
+					"size": 4
+				},
+				{
+					"name": "wind_shelter",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 108,
+					"size": 4
+				},
+				{
+					"name": "wind_abrasion",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 112,
+					"size": 4
+				},
+				{
+					"name": "wet_limit",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 116,
+					"size": 4
+				}
+			],
+			"paramsBytes": 128,
+			"paramSet": "erosion",
+			"source": "kernels/wind_lift.wgsl"
+		},
+		"wind_settle": {
+			"entry": "main",
+			"workgroup": [
+				8,
+				8,
+				1
+			],
+			"dispatch": {
+				"mode": "grid",
+				"size_param": "size"
+			},
+			"bindings": [
+				{
+					"binding": 0,
+					"kind": "uniform",
+					"name": "P",
+					"struct": "ErosionParams"
+				},
+				{
+					"binding": 1,
+					"kind": "texture",
+					"name": "state_in",
+					"sampleType": "unfilterable-float",
+					"dimension": "2d"
+				},
+				{
+					"binding": 2,
+					"kind": "texture",
+					"name": "lift",
+					"sampleType": "unfilterable-float",
+					"dimension": "2d"
+				},
+				{
+					"binding": 3,
+					"kind": "storage_texture",
+					"name": "state_out",
+					"format": "rgba32float",
+					"access": "write",
+					"dimension": "2d"
+				}
+			],
+			"params": [
+				{
+					"name": "size",
+					"type": "u32",
+					"wgslType": "u32",
+					"offset": 0,
+					"size": 4
+				},
+				{
+					"name": "seed",
+					"type": "u32",
+					"wgslType": "u32",
+					"offset": 4,
+					"size": 4
+				},
+				{
+					"name": "flags",
+					"type": "u32",
+					"wgslType": "u32",
+					"offset": 8,
+					"size": 4
+				},
+				{
+					"name": "rock_count",
+					"type": "u32",
+					"wgslType": "u32",
+					"offset": 12,
+					"size": 4
+				},
+				{
+					"name": "cell",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 16,
+					"size": 4
+				},
+				{
+					"name": "dt",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 20,
+					"size": 4
+				},
+				{
+					"name": "gravity",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 24,
+					"size": 4
+				},
+				{
+					"name": "pipe_area",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 28,
+					"size": 4
+				},
+				{
+					"name": "flux_damping",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 32,
+					"size": 4
+				},
+				{
+					"name": "rain_rate",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 36,
+					"size": 4
+				},
+				{
+					"name": "evaporation",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 40,
+					"size": 4
+				},
+				{
+					"name": "capacity",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 44,
+					"size": 4
+				},
+				{
+					"name": "erosion",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 48,
+					"size": 4
+				},
+				{
+					"name": "deposition",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 52,
+					"size": 4
+				},
+				{
+					"name": "min_slope",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 56,
+					"size": 4
+				},
+				{
+					"name": "flow_exp",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 60,
+					"size": 4
+				},
+				{
+					"name": "max_erode",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 64,
+					"size": 4
+				},
+				{
+					"name": "max_speed",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 68,
+					"size": 4
+				},
+				{
+					"name": "talus",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 72,
+					"size": 4
+				},
+				{
+					"name": "thermal_rate",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 76,
+					"size": 4
+				},
+				{
+					"name": "creep",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 80,
+					"size": 4
+				},
+				{
+					"name": "strata_thickness",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 84,
+					"size": 4
+				},
+				{
+					"name": "loose_min",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 88,
+					"size": 4
+				},
+				{
+					"name": "wind_dir_x",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 92,
+					"size": 4
+				},
+				{
+					"name": "wind_dir_y",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 96,
+					"size": 4
+				},
+				{
+					"name": "wind_lift",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 100,
+					"size": 4
+				},
+				{
+					"name": "wind_hop",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 104,
+					"size": 4
+				},
+				{
+					"name": "wind_shelter",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 108,
+					"size": 4
+				},
+				{
+					"name": "wind_abrasion",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 112,
+					"size": 4
+				},
+				{
+					"name": "wet_limit",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 116,
+					"size": 4
+				}
+			],
+			"paramsBytes": 128,
+			"paramSet": "erosion",
+			"source": "kernels/wind_settle.wgsl"
+		},
+		"derive_material": {
+			"entry": "main",
+			"workgroup": [
+				8,
+				8,
+				1
+			],
+			"dispatch": {
+				"mode": "grid",
+				"size_param": "size"
+			},
+			"bindings": [
+				{
+					"binding": 0,
+					"kind": "uniform",
+					"name": "P",
+					"struct": "ErosionParams"
+				},
+				{
+					"binding": 1,
+					"kind": "texture",
+					"name": "state_in",
+					"sampleType": "unfilterable-float",
+					"dimension": "2d"
+				},
+				{
+					"binding": 2,
+					"kind": "texture",
+					"name": "ground",
+					"sampleType": "unfilterable-float",
+					"dimension": "2d"
+				},
+				{
+					"binding": 3,
+					"kind": "storage_buffer",
+					"name": "MATS",
+					"access": "read"
+				},
+				{
+					"binding": 4,
+					"kind": "storage_texture",
+					"name": "mat_out",
+					"format": "rgba8unorm",
+					"access": "write",
+					"dimension": "2d"
+				}
+			],
+			"params": [
+				{
+					"name": "size",
+					"type": "u32",
+					"wgslType": "u32",
+					"offset": 0,
+					"size": 4
+				},
+				{
+					"name": "seed",
+					"type": "u32",
+					"wgslType": "u32",
+					"offset": 4,
+					"size": 4
+				},
+				{
+					"name": "flags",
+					"type": "u32",
+					"wgslType": "u32",
+					"offset": 8,
+					"size": 4
+				},
+				{
+					"name": "rock_count",
+					"type": "u32",
+					"wgslType": "u32",
+					"offset": 12,
+					"size": 4
+				},
+				{
+					"name": "cell",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 16,
+					"size": 4
+				},
+				{
+					"name": "dt",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 20,
+					"size": 4
+				},
+				{
+					"name": "gravity",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 24,
+					"size": 4
+				},
+				{
+					"name": "pipe_area",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 28,
+					"size": 4
+				},
+				{
+					"name": "flux_damping",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 32,
+					"size": 4
+				},
+				{
+					"name": "rain_rate",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 36,
+					"size": 4
+				},
+				{
+					"name": "evaporation",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 40,
+					"size": 4
+				},
+				{
+					"name": "capacity",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 44,
+					"size": 4
+				},
+				{
+					"name": "erosion",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 48,
+					"size": 4
+				},
+				{
+					"name": "deposition",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 52,
+					"size": 4
+				},
+				{
+					"name": "min_slope",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 56,
+					"size": 4
+				},
+				{
+					"name": "flow_exp",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 60,
+					"size": 4
+				},
+				{
+					"name": "max_erode",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 64,
+					"size": 4
+				},
+				{
+					"name": "max_speed",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 68,
+					"size": 4
+				},
+				{
+					"name": "talus",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 72,
+					"size": 4
+				},
+				{
+					"name": "thermal_rate",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 76,
+					"size": 4
+				},
+				{
+					"name": "creep",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 80,
+					"size": 4
+				},
+				{
+					"name": "strata_thickness",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 84,
+					"size": 4
+				},
+				{
+					"name": "loose_min",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 88,
+					"size": 4
+				},
+				{
+					"name": "wind_dir_x",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 92,
+					"size": 4
+				},
+				{
+					"name": "wind_dir_y",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 96,
+					"size": 4
+				},
+				{
+					"name": "wind_lift",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 100,
+					"size": 4
+				},
+				{
+					"name": "wind_hop",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 104,
+					"size": 4
+				},
+				{
+					"name": "wind_shelter",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 108,
+					"size": 4
+				},
+				{
+					"name": "wind_abrasion",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 112,
+					"size": 4
+				},
+				{
+					"name": "wet_limit",
+					"type": "f32",
+					"wgslType": "f32",
+					"offset": 116,
+					"size": 4
+				}
+			],
+			"paramsBytes": 128,
+			"paramSet": "erosion",
+			"source": "kernels/derive_material.wgsl"
 		}
 	}
 };

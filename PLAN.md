@@ -65,7 +65,7 @@ at any of them.
 - Coarse-to-fine schedule (O4): e.g. 1000² long run → upsample → 4000² short refine.
 - Exit: visible valleys/drainage networks, deterministic across runs, timing documented.
 
-### CP3 — wind / aeolian pass + materials `[ ]`  ← next
+### CP3 — wind / aeolian pass + materials `[x]` (2026-12-03)
 - Wind: directional advection of a loose-material field with slope- and material-dependent
   entrainment, plus an abrasion term that lowers exposed rock on the windward side.
 - Material map (`rgba8unorm`): material id + hardness + stability + rainfall; per-material
@@ -73,7 +73,7 @@ at any of them.
 - Exit: two presets (e.g. "mesa" and "alpine") look materially different; erosion params read
   from the material map, not from a single global.
 
-### CP4 — cross-compile + Godot addon skeleton `[ ]`
+### CP4 — cross-compile + Godot addon skeleton `[ ]`  ← next
 - WGSL → SPIR-V for Godot via `naga` (D1).
 - `addons/terraforge/`: Godot 4.7 C# addon that loads the SPIR-V, creates the same uniform sets,
   dispatches the same kernels, and writes the same cache file format.
@@ -111,6 +111,9 @@ at any of them.
   density. CP5 is written against that.
 - **D5 (was O5) — repo.** Its own git repo at `terraforge/` (`main`, local only). jwap will provide
   the remote to push to. Branch/PR rules TBD when the remote exists.
+
+- **D6 — continent/tilt base mask: later** (jwap, 2026-12-03). Big filled bowls reading as wetland is
+  accepted for now.
 
 ## Open questions for jwap
 
