@@ -40,7 +40,10 @@ export const MATERIALS = [
 	{ name: 'sandstone', color: [0.72, 0.42, 0.26], erodibility: 0.5, talus: 1.2, abrasion: 0.8 },
 	{ name: 'limestone', color: [0.80, 0.78, 0.70], erodibility: 0.3, talus: 1.6, abrasion: 0.4 },
 	{ name: 'granite', color: [0.55, 0.50, 0.52], erodibility: 0.15, talus: 2.2, abrasion: 0.15 },
+	// Special materials come after the rocks: never picked by strata, only set by detail layers.
+	{ name: 'gravel path', color: [0.60, 0.57, 0.50], erodibility: 1.0, talus: 0.8, abrasion: 0.0, special: true },
 ];
+export const PATH_MATERIAL = MATERIALS.findIndex((m) => m.name === 'gravel path');
 
 // Presets bundle rock weights (index-aligned with MATERIALS, sediment = 0) with erosion/bake knobs.
 export const PRESETS = {
@@ -57,16 +60,39 @@ export const PRESETS = {
 };
 
 export function materialTable(materials, rockWeights) {
-	const rockCount = materials.length - 1;
+	const rockCount = materials.filter((m, i) => i > 0 && !m.special).length;
 	let total = 0;
 	for (let i = 1; i <= rockCount; i++) total += rockWeights[i] ?? 0;
 	const data = new Float32Array(materials.length * 4);
 	let cum = 0;
 	materials.forEach((m, i) => {
-		if (i > 0) cum += (rockWeights[i] ?? 0) / (total || 1);
-		data.set([m.erodibility, m.talus, m.abrasion, i === 0 ? 0 : cum], i * 4);
+		if (i > 0 && i <= rockCount) cum += (rockWeights[i] ?? 0) / (total || 1);
+		// Last rock is pinned to exactly 1 so float round-off can never fall through the pick.
+		const w = i === 0 ? 0 : i === rockCount ? 1 : i > rockCount ? 2 : cum;
+		data.set([m.erodibility, m.talus, m.abrasion, w], i * 4);
 	});
 	return { data, rockCount };
+}
+
+// Influence volumes -> the 4-vec4 records detail_tile.wgsl reads. Shapes: sphere {at, radius},
+// box {at, ext:[x,y,z]}, capsule {at (end A), b (end B)}. Layers: rock {amp, freq}, cliff
+// {step, sharp}, path {halfWidth, depth, shoulder}. falloff in metres, weight 0..1.
+export const LAYERS = { rock: 1, cliff: 2, path: 3 };
+const SHAPES = { sphere: 0, box: 1, capsule: 2 };
+export function packVolumes(volumes) {
+	const out = new Float32Array(volumes.length * 16);
+	volumes.forEach((v, i) => {
+		const shape = SHAPES[v.shape];
+		const layer = LAYERS[v.layer];
+		if (shape === undefined || layer === undefined) throw new Error(`bad volume ${JSON.stringify(v)}`);
+		const e = v.shape === 'capsule' ? v.b : v.shape === 'box' ? v.ext : [v.radius, 0, 0];
+		let a = 0, b = 0, c = 0;
+		if (v.layer === 'rock') { a = v.amp ?? 6; b = v.freq ?? 0.05; }
+		if (v.layer === 'cliff') { a = v.step ?? 12; b = v.sharp ?? 0.8; }
+		if (v.layer === 'path') { a = v.halfWidth ?? 3; b = v.depth ?? 0.4; c = v.shoulder ?? 4; }
+		out.set([v.at[0], v.at[1], v.at[2], shape, e[0], e[1], e[2], v.falloff ?? 10, layer, v.weight ?? 1, a, b, c, 0, v.seed ?? i + 1, 0], i * 16);
+	});
+	return out;
 }
 
 export const DEFAULT_BAKE = {
@@ -380,6 +406,30 @@ export class Baker {
 		dummyR.destroy();
 		prev.base.destroy();
 		return { stateTex: prev.state, matTex, size: N, timings, gpuMs: performance.now() - t0 };
+	}
+
+	// Realtime detail tile from the baked cache. Pure function: same inputs, same tile.
+	// cache = { stateTex, matTex, size, cell }, tile = { x, z, size (m), res }, world coords 0..W.
+	// Returns the rgba32float tile texture (height, material id, layer weight, 0).
+	detailTile(cache, volumes, tile, seed = 1) {
+		const d = this.device;
+		const packed = packVolumes(volumes);
+		const vbuf = d.createBuffer({ label: 'volumes', size: Math.max(64, packed.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+		if (packed.byteLength) d.queue.writeBuffer(vbuf, 0, packed);
+		const out = this.tex('detail tile', tile.res, 'rgba32float');
+		const pb = this.params('detail_tile', {
+			res: tile.res, base_size: cache.size, volume_count: volumes.length, seed, path_material: PATH_MATERIAL,
+			reserved0: 0, reserved1: 0, reserved2: 0,
+			tile_x: tile.x, tile_z: tile.z, tile_size: tile.size, base_cell: cache.cell,
+		});
+		const enc = d.createCommandEncoder();
+		const pass = enc.beginComputePass();
+		this.dispatch(pass, 'detail_tile', this.bind('detail_tile', [pb, cache.stateTex, cache.matTex, vbuf, out]), tile.res);
+		pass.end();
+		d.queue.submit([enc.finish()]);
+		pb.destroy();
+		vbuf.destroy();
+		return out;
 	}
 
 	// Read a texture back to a compact typed array. channels = components per texel;

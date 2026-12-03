@@ -154,16 +154,29 @@ disk: 4000²×16 B = 256 MB for `state_a` alone, so compression is probably mand
 on-disk Godot case — plan a `zstd` variant in CP6). Godot maps the header into a dictionary and
 uploads the blobs; web does the same and can mirror to IndexedDB.
 
-## Detail stage
+## Detail stage — as built in CP5 (realtime, no sim)
 
-Detail layers are kernels that take (baked height, material, volume list, seeds) and produce a
-*tile-local* height delta. Influence volumes live in a storage buffer of records
-`{ center.xyz, extents.xyz, layer_id, weight, falloff }`, and the host dispatches only the tiles
-whose AABB intersects a volume. Each layer kernel tests containment in-world space, so an
-unaffected tile costs nothing.
+`detail_tile` evaluates one tile (`res`² texels over `tile_size` m at any world origin; default
+1024² over 512 m = 0.5 m/texel) from the baked cache. It is a pure function of (cache, volume list,
+tile placement), so tiles can be built in any order, at any time, by any host.
 
-Layer kernels are free to be less portable-strict than the bake (they run where the artifact is,
-not as a shared cache), but they stay WGSL so the Godot side keeps working.
+- Base: Catmull-Rom bicubic of cache height (interpolating, so it agrees with the cache at texel
+  centres), material nearest; rock-only layers use a bilinear rock fraction so they fade over a
+  base texel instead of stepping.
+- Volumes: storage buffer, 4 vec4 per record (`packVolumes` in `web/bake.js`):
+  v0 (x, y, z, shape 0 sphere / 1 box / 2 capsule A), v1 (extents | capsule B, falloff m),
+  v2 (layer, weight, a, b), v3 (c, d, seed, 0). Sphere/box weights test the 3D point on the base
+  surface; capsules test xz distance to the segment.
+- Layers, applied in list order: 1 rock_noise (ridged noise, rock only), 2 cliff (terraces),
+  3 path (flat across the segment at the centreline height minus depth, shoulder blend, sets the
+  special `gravel path` material). Output rgba32float (height, material id, Σ weight, 0).
+- Measured (M4): 1024² tile ~3–4 ms GPU, ~7 ms including a 16 MB readback (the readback is a demo
+  artifact; a game keeps the tile on the GPU).
+- Tests: a volume outside the tile changes nothing; texels outside a volume are bit-identical to
+  the no-volume tile; inside, the layer applies; same inputs → identical tile.
+
+Special materials (`special: true` in `MATERIALS`) sit after the rocks and are never picked by the
+strata; the last real rock's cumulative weight is pinned to 1.
 
 ## Determinism and parity
 

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T18:56:55.961Z",
+  "generatedAt": "2026-12-03T19:03:40.277Z",
   "kernels": {
     "base_height": {
       "entry": "main",
@@ -2063,6 +2063,143 @@
       "paramsBytes": 128,
       "paramSet": "erosion",
       "source": "kernels/derive_material.wgsl"
+    },
+    "detail_tile": {
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "res"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "DetailParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "base_state",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "base_mat",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "storage_buffer",
+          "name": "VOL",
+          "access": "read"
+        },
+        {
+          "binding": 4,
+          "kind": "storage_texture",
+          "name": "tile_out",
+          "format": "rgba32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": [
+        {
+          "name": "res",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 0,
+          "size": 4
+        },
+        {
+          "name": "base_size",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 4,
+          "size": 4
+        },
+        {
+          "name": "volume_count",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 8,
+          "size": 4
+        },
+        {
+          "name": "seed",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 12,
+          "size": 4
+        },
+        {
+          "name": "path_material",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 16,
+          "size": 4
+        },
+        {
+          "name": "reserved0",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 20,
+          "size": 4
+        },
+        {
+          "name": "reserved1",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 24,
+          "size": 4
+        },
+        {
+          "name": "reserved2",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 28,
+          "size": 4
+        },
+        {
+          "name": "tile_x",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 32,
+          "size": 4
+        },
+        {
+          "name": "tile_z",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 36,
+          "size": 4
+        },
+        {
+          "name": "tile_size",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 40,
+          "size": 4
+        },
+        {
+          "name": "base_cell",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 44,
+          "size": 4
+        }
+      ],
+      "paramsBytes": 48,
+      "paramSet": null,
+      "source": "kernels/detail_tile.wgsl"
     }
   }
 }

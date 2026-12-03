@@ -82,13 +82,17 @@ at any of them.
   tolerance (target: max |Δ| < 1 cm over an 8000 m field), not equality.
 - Exit: Godot runs the bake headlessly and produces a cache the demo page can also load.
 
-### CP5 — realtime detail layers + influence volumes `[ ]` (no sim, D4)
+### CP5 — realtime detail layers + influence volumes `[x]` (2026-12-03, no sim, D4)
 - Detail kernels at higher texel density (e.g. 0.5 m) over masked regions only.
 - Influence volumes: spheres/boxes with a layer id + blend weight, evaluated in the kernel by
   world-space AABB test, so dispatch is bounded to touched tiles.
 - Layers: extra rocky noise, cliff carving, path flattening. Each is a small kernel writing a
   sparse detail cache.
 - Exit: demo lets you place a volume and see the layer appear inside it only.
+
+### CP5.5 — continent / tilt base mask `[~]`  ← now (D8)
+- Large-scale drainage in the base: a continent/tilt mask so basins drain to a coast instead of
+  filling into marsh; plateau/terrace shaping so caprock mesas are possible.
 
 ### CP6 — caches, streaming, and packaging `[ ]`
 - Cache format `.tfc` (see architecture doc), on-disk in Godot, in-memory + IndexedDB option on web.
@@ -112,6 +116,7 @@ at any of them.
 - **D5 (was O5) — repo.** Its own git repo at `terraforge/` (`main`, local only). jwap will provide
   the remote to push to. Branch/PR rules TBD when the remote exists.
 
+- **D8 — order:** CP5 realtime layers next, then the continent/tilt base mask (jwap, 2026-12-03).
 - **D7 — Godot addon on hold** until the web tooling is solid (jwap, 2026-12-03).
 - **D6 — continent/tilt base mask: later** (jwap, 2026-12-03). Big filled bowls reading as wetland is
   accepted for now.

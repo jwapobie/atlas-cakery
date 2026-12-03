@@ -598,6 +598,106 @@
         }
       ],
       "params": "erosion"
+    },
+    {
+      "name": "detail_tile",
+      "file": "shaders/detail_tile.wgsl",
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "res"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "DetailParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "base_state",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "base_mat",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "storage_buffer",
+          "name": "VOL",
+          "access": "read"
+        },
+        {
+          "binding": 4,
+          "kind": "storage_texture",
+          "name": "tile_out",
+          "format": "rgba32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": [
+        {
+          "name": "res",
+          "type": "u32"
+        },
+        {
+          "name": "base_size",
+          "type": "u32"
+        },
+        {
+          "name": "volume_count",
+          "type": "u32"
+        },
+        {
+          "name": "seed",
+          "type": "u32"
+        },
+        {
+          "name": "path_material",
+          "type": "u32"
+        },
+        {
+          "name": "reserved0",
+          "type": "u32"
+        },
+        {
+          "name": "reserved1",
+          "type": "u32"
+        },
+        {
+          "name": "reserved2",
+          "type": "u32"
+        },
+        {
+          "name": "tile_x",
+          "type": "f32"
+        },
+        {
+          "name": "tile_z",
+          "type": "f32"
+        },
+        {
+          "name": "tile_size",
+          "type": "f32"
+        },
+        {
+          "name": "base_cell",
+          "type": "f32"
+        }
+      ]
     }
   ],
   "paramSets": {

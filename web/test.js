@@ -69,6 +69,47 @@ const ok = (cond, msg, extra = '') => {
   const calm = await bake({ size: 512, seed: 1337, erode: true, preset: 'mesa', windMul: 0 });
   ok(calm.stateHash !== mes.stateHash, 'wind: changes the result');
 
+  // ---- realtime detail layers (CP5)
+  const det = await page.evaluate(async () => {
+    const tf = window.__tf;
+    await tf.regenerate({ size: 1024, seed: 1337, erode: true, preset: 'alpine' });
+    const tile = { x: 3000, z: 3000, size: 512, res: 1024 };
+    const c = [3256, 3256];
+    const h0 = tf.cfg ? null : null;
+    const base = await tf.tileData([], tile);
+    const far = await tf.tileData([{ shape: 'sphere', at: [500, 0, 500], radius: 100, falloff: 20, layer: 'cliff' }], tile);
+    const vol = { shape: 'sphere', at: [c[0], 0, c[1]], radius: 100, falloff: 20, layer: 'cliff', step: 10, sharp: 0.8 };
+    // y of the sphere centre = surface height there, so the sphere actually touches the ground
+    const mid = (512 * 1024 + 512) * 4;
+    vol.at[1] = base[mid];
+    const one = await tf.tileData([vol], tile);
+    const one2 = await tf.tileData([vol], tile);
+    let outsideDiff = 0, insideChanged = 0, bad = 0;
+    for (let y = 0; y < 1024; y++) for (let x = 0; x < 1024; x++) {
+      const i = (y * 1024 + x) * 4;
+      const mx = tile.x + (x + 0.5) * 0.5, mz = tile.z + (y + 0.5) * 0.5;
+      const dx = mx - c[0], dz = mz - c[1], dy = base[i] - vol.at[1];
+      const d = Math.hypot(dx, dy, dz);
+      if (!Number.isFinite(one[i])) bad++;
+      if (d > vol.radius + 1) outsideDiff = Math.max(outsideDiff, Math.abs(one[i] - base[i]));
+      else if (d < vol.radius - vol.falloff && Math.abs(one[i] - base[i]) > 0.01) insideChanged++;
+    }
+    let farDiff = 0;
+    for (let i = 0; i < base.length; i += 4) farDiff = Math.max(farDiff, Math.abs(far[i] - base[i]));
+    let same = true;
+    for (let i = 0; i < one.length; i++) if (one[i] !== one2[i]) { same = false; break; }
+    const t0 = performance.now();
+    for (let k = 0; k < 10; k++) await tf.tileData([vol, vol, vol], tile);
+    const msPer = (performance.now() - t0) / 10;
+    return { outsideDiff, insideChanged, farDiff, same, bad, msPer };
+  });
+  ok(det.bad === 0, 'detail: finite');
+  ok(det.farDiff === 0, 'detail: a volume outside the tile changes nothing', String(det.farDiff));
+  ok(det.outsideDiff === 0, 'detail: no change outside the volume', String(det.outsideDiff));
+  ok(det.insideChanged > 1000, 'detail: layer applies inside the volume', `${det.insideChanged} texels changed`);
+  ok(det.same, 'detail: deterministic');
+  console.log(`  detail tile 1024² (0.5 m) incl. readback: ${det.msPer.toFixed(1)} ms`);
+
   if (BIG) {
     const b = await bake({ size: 4000, seed: 1337, erode: true, preset: 'alpine' });
     console.log('  4000² levels', b.timings.map((t) => `${t.size}²×${t.steps}=${t.ms.toFixed(0)}ms`).join('  '));

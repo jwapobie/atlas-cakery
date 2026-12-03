@@ -217,3 +217,42 @@ material % in stats. Test covers material coverage, presets, wind determinism, w
 - `tools/publish.sh` → `filesrv/terraforge/` (web/ + dist/ layout, root index redirects to web/).
   Live at https://files.jwapobie.nya.je/terraforge/ — verified in headless Chrome against the live
   URL: boots, 512² alpine bake, no console errors.
+
+---
+
+## 2026-12-03 15:1x EST — CP5 started (jwap: CP5 now, continent/tilt mask right after)
+
+**Design** (for resume):
+- Bake output stays on the GPU as the cache: final `state` (rgba32float) + `material` (rgba8unorm).
+- `detail_tile` kernel: one tile = `res`² texels over `tile_size` m at an arbitrary world origin
+  (default 1024² over 512 m = 0.5 m/texel). Base height via Catmull-Rom bicubic of the cache,
+  material nearest. Then every volume in list order applies its layer with a weight from its shape.
+  Output rgba32float (height, material id, total layer weight, 0). Pure function, no sim (D4).
+- Volumes: storage buffer, 4 vec4 per record:
+  v0 (x, y, z, shape 0 sphere / 1 box / 2 capsule[A]), v1 (extents xyz | capsule B, falloff m),
+  v2 (layer, weight, a, b), v3 (c, d, seed, 0). Sphere/box test 3D against the base surface point;
+  capsule tests the xz distance to segment AB.
+- Layers: 1 rock_noise (ridged noise, amp a, freq b, only on rock), 2 cliff (terraces, step a,
+  sharpness b), 3 path (flatten across the segment to the centreline height, half-width a,
+  depth b, material → gravel).
+- Demo: click to place the selected layer, list + delete, detail tile follows the last placement,
+  base mesh drops inside the tile so the detail mesh shows. Timing per tile update.
+
+---
+
+## 2026-12-03 15:3x EST — CP5: realtime detail layers done
+
+**Done** — `detail_tile` kernel + `Baker.detailTile` + `packVolumes`; demo "Realtime layers"
+panel: click tool (rock noise / cliff terraces / path in 2 clicks), radius, tile size
+(256/512/1024 m), show toggle, clear. The bake's state + material textures now stay on the GPU
+as the cache. Base mesh sinks inside the active tile so the detail mesh shows. Gizmo rings/lines
+per volume. CPU heightmap ray-march for picking (three's raycaster only sees the flat plane).
+
+**Verified** (`node web/test.js`, all green): volume outside tile → tile bit-identical; outside a
+volume → bit-identical to no-volume tile; inside → 80k texels changed; deterministic;
+1024² tile ~3–4 ms GPU, 6.6 ms incl. readback. Visual check: terraces + rock noise + path groove.
+
+**Known** — material colours in the tile are still the cache's (2 m at 4000², ~8 m at 1024²
+bakes), so colour patches look blocky up close. A detail-side material blend would fix it later.
+
+**Next** — continent/tilt base mask (D8).

@@ -12,7 +12,7 @@
     position: fixed; top: 12px; left: 12px; width: 260px; padding: 12px 14px;
     background: rgba(16,19,24,.82); border: 1px solid rgba(255,255,255,.09); border-radius: 10px;
     font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #cfd6e0;
-    backdrop-filter: blur(8px); user-select: none;
+    backdrop-filter: blur(8px); user-select: none; max-height: calc(100vh - 48px); overflow-y: auto;
   }
   #ui h1 { margin: 0 0 8px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #8fa0b6; font-weight: 600; }
   .row { display: flex; align-items: center; gap: 8px; margin: 5px 0; }
@@ -60,6 +60,15 @@
   <div class="row"><label>pit fill m</label><input id="filld" type="range" min="0" max="60" step="1" value="15"><span class="val" id="filldv">15</span></div>
   <div class="row"><label>show water</label><input id="showw" type="checkbox" checked><span class="val"></span></div>
   <button id="go">Rebake</button>
+  <h1 style="margin-top:12px">Realtime layers</h1>
+  <div class="row"><label>click tool</label>
+    <select id="tool"><option value="none">orbit only</option><option value="rock" selected>rock noise</option><option value="cliff">cliff terraces</option><option value="path">path (2 clicks)</option></select></div>
+  <div class="row"><label>radius m</label><input id="vrad" type="range" min="20" max="400" step="10" value="140"><span class="val" id="vradv">140</span></div>
+  <div class="row"><label>tile</label>
+    <select id="tsize"><option value="256">256 m @ 0.25 m</option><option value="512" selected>512 m @ 0.5 m</option><option value="1024">1024 m @ 1 m</option></select></div>
+  <div class="row"><label>show detail</label><input id="dshow" type="checkbox" checked><span class="val"></span></div>
+  <button id="clearv">Clear volumes</button>
+  <div id="dstats" style="margin-top:8px;color:#8b9aad;white-space:pre-wrap">click the terrain to place a volume</div>
   <div id="stats">booting…</div>
 </div>
 <div id="err"></div>
@@ -76,9 +85,9 @@
 
 <script type="module">
 import * as THREE from 'three/webgpu';
-import { Fn, uv, positionLocal, vec3, ivec2, vec2, float, texture, uniform, normalize, clamp, round, mix, smoothstep } from 'three/tsl';
+import { Fn, uv, positionLocal, vec3, vec4, ivec2, vec2, float, texture, uniform, normalize, clamp, round, mix, smoothstep, select, step } from 'three/tsl';
 import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/controls/OrbitControls.js';
-import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION, MATERIALS, PRESETS } from './bake.js';
+import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION, MATERIALS, PRESETS, LAYERS } from './bake.js';
 
 const $ = (id) => document.getElementById(id);
 const statsEl = $('stats');
@@ -186,12 +195,13 @@ async function bake(c) {
     base.destroy();
     const state = new Float32Array(N * N * 4);
     for (let i = 0; i < N * N; i++) state[i * 4] = h[i];
+    setCache(null);
     return { state, mat: null, timings, gpuMs, ms: performance.now() - t0 };
   }
   const state = await baker.readback(stateTex, N, 4);
   const mat = await baker.readback(matTex, N, 4, 1);
-  stateTex.destroy();
-  matTex.destroy();
+  // Keep the bake on the GPU as the cache the realtime detail layers read.
+  setCache({ stateTex, matTex, size: N, cell: c.worldSize / N, state });
   const ms = performance.now() - t0;
   // Erosion delta vs the un-eroded base at the same resolution (diagnostic only).
   const base = baker.baseHeight(N, noiseParams(c));
@@ -214,6 +224,7 @@ async function bake(c) {
 const canvas = $('c');
 let renderer, scene, camera, controls, mesh;
 const uShowWater = uniform(float(1));
+const uTileRect = uniform(new THREE.Vector4(-1, -1, -1, -1)); // map-space rect (x0, z0, x1, z1) of the detail tile
 
 async function initThree() {
   renderer = new THREE.WebGPURenderer({ canvas, antialias: true });
@@ -300,9 +311,13 @@ function buildTerrain(state, mat, N) {
 
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.93, metalness: 0.0 });
 
+  // Inside the active detail tile the base sinks out of sight under the detail mesh.
   material.positionNode = Fn(() => {
     const p = positionLocal.toVar();
-    p.y.addAssign(hAt(texel()));
+    const m = uv().mul(cfg.worldSize); // map coords (x, z)
+    const inX = step(uTileRect.x, m.x).mul(step(m.x, uTileRect.z));
+    const inZ = step(uTileRect.y, m.y).mul(step(m.y, uTileRect.w));
+    p.y.addAssign(hAt(texel()).sub(inX.mul(inZ).mul(40.0)));
     return p;
   })();
 
@@ -342,6 +357,193 @@ function present(state, mat, N) {
     controls.update();
   }
 }
+
+
+// ---------------------------------------------------------------- realtime detail layers (CP5)
+// Map coords: x, z in 0..worldSize; base texel (i, j) centred at ((i+.5)*cell, (j+.5)*cell).
+// World (three): x = mx - W/2, z = W/2 - mz (PlaneGeometry uv.y=0 is the +z edge).
+
+let cache = null;
+const volumes = [];
+let detailMesh = null, gizmos = null, pendingPathA = null;
+const detail = { enabled: true, tileSize: 512, res: 1024, center: null, stats: null };
+
+function setCache(c) {
+  if (cache) { cache.stateTex.destroy(); cache.matTex.destroy(); }
+  cache = c;
+}
+
+const mapToWorld = (mx, my, mz) => new THREE.Vector3(mx - cfg.worldSize / 2, my, cfg.worldSize / 2 - mz);
+
+function cacheHeight(mx, mz) {
+  if (!cache) return 0;
+  const N = cache.size, st = cache.state;
+  const fx = Math.min(N - 1.001, Math.max(0, mx / cache.cell - 0.5)), fz = Math.min(N - 1.001, Math.max(0, mz / cache.cell - 0.5));
+  const x = Math.floor(fx), z = Math.floor(fz), ax = fx - x, az = fz - z;
+  const H = (i, j) => st[(j * N + i) * 4];
+  return (H(x, z) * (1 - ax) + H(x + 1, z) * ax) * (1 - az) + (H(x, z + 1) * (1 - ax) + H(x + 1, z + 1) * ax) * az;
+}
+
+// Ray march against the cached heightmap (three's raycaster only sees the flat plane).
+function pick(clientX, clientY) {
+  if (!cache) return null;
+  const ndc = new THREE.Vector2((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(ndc, camera);
+  const o = ray.ray.origin, d = ray.ray.direction, W = cfg.worldSize;
+  let prev = 0;
+  for (let t = 0; t < 60000; t += 8) {
+    const p = o.clone().addScaledVector(d, t);
+    const mx = p.x + W / 2, mz = W / 2 - p.z;
+    if (mx < 0 || mz < 0 || mx > W || mz > W) { prev = t; continue; }
+    if (p.y <= cacheHeight(mx, mz)) {
+      let lo = prev, hi = t;
+      for (let k = 0; k < 20; k++) {
+        const mid = (lo + hi) / 2, q = o.clone().addScaledVector(d, mid);
+        if (q.y <= cacheHeight(q.x + W / 2, W / 2 - q.z)) hi = mid; else lo = mid;
+      }
+      const q = o.clone().addScaledVector(d, hi);
+      return { mx: q.x + W / 2, mz: W / 2 - q.z, h: cacheHeight(q.x + W / 2, W / 2 - q.z) };
+    }
+    prev = t;
+  }
+  return null;
+}
+
+function addVolume(v, { focus = true } = {}) {
+  volumes.push(v);
+  if (focus) detail.center = v.shape === 'capsule' ? [(v.at[0] + v.b[0]) / 2, (v.at[2] + v.b[2]) / 2] : [v.at[0], v.at[2]];
+  return updateDetail();
+}
+
+function clearVolumes() {
+  volumes.length = 0;
+  pendingPathA = null;
+  return updateDetail();
+}
+
+function drawGizmos() {
+  if (gizmos) { scene.remove(gizmos); gizmos.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }); }
+  gizmos = new THREE.Group();
+  const colors = { rock: 0xff8a5c, cliff: 0xffd166, path: 0x7bdcff };
+  for (const v of volumes) {
+    const mat = new THREE.LineBasicMaterial({ color: colors[v.layer] });
+    if (v.shape === 'capsule') {
+      const pts = [];
+      for (let i = 0; i <= 32; i++) {
+        const t = i / 32, mx = v.at[0] + (v.b[0] - v.at[0]) * t, mz = v.at[2] + (v.b[2] - v.at[2]) * t;
+        pts.push(mapToWorld(mx, cacheHeight(mx, mz) + 3, mz));
+      }
+      gizmos.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat));
+    } else {
+      const r = v.shape === 'sphere' ? v.radius : Math.max(v.ext[0], v.ext[2]);
+      const ring = [];
+      for (let i = 0; i <= 64; i++) {
+        const a = (i / 64) * Math.PI * 2, mx = v.at[0] + Math.cos(a) * r, mz = v.at[2] + Math.sin(a) * r;
+        ring.push(mapToWorld(mx, cacheHeight(mx, mz) + 3, mz));
+      }
+      gizmos.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(ring), mat));
+    }
+  }
+  scene.add(gizmos);
+}
+
+let detailBusy = null;
+async function updateDetail() {
+  if (detailBusy) await detailBusy;
+  detailBusy = (async () => {
+    drawGizmos();
+    if (detailMesh) { scene.remove(detailMesh); detailMesh.geometry.dispose(); detailMesh.material.dispose(); detailMesh = null; }
+    uTileRect.value.set(-1, -1, -1, -1);
+    if (!cache || !detail.enabled || !detail.center) { detail.stats = null; return; }
+    const W = cfg.worldSize, S = Math.min(detail.tileSize, W);
+    const x0 = Math.min(W - S, Math.max(0, detail.center[0] - S / 2)), z0 = Math.min(W - S, Math.max(0, detail.center[1] - S / 2));
+    const tile = { x: x0, z: z0, size: S, res: detail.res };
+    const t0 = performance.now();
+    const tex = baker.detailTile(cache, volumes, tile, cfg.seed);
+    await device.queue.onSubmittedWorkDone();
+    const gpuMs = performance.now() - t0;
+    const data = await baker.readback(tex, tile.res, 4);
+    tex.destroy();
+    detailMesh = buildDetailMesh(data, tile);
+    scene.add(detailMesh);
+    // Sink the base a hair inside the tile edge so the seam stays covered.
+    const e = S / tile.res;
+    uTileRect.value.set(x0 + e, z0 + e, x0 + S - e, z0 + S - e);
+    let bad = 0, wmax = 0, pathTexels = 0;
+    for (let i = 0; i < tile.res * tile.res; i++) {
+      if (!Number.isFinite(data[i * 4])) bad++;
+      wmax = Math.max(wmax, data[i * 4 + 2]);
+      if (data[i * 4 + 1] === 5) pathTexels++;
+    }
+    detail.stats = { gpuMs, ms: performance.now() - t0, tile, volumes: volumes.length, bad, wmax, pathTexels, hash: hashFloat32(data) };
+    window.__tf.detail = detail.stats;
+    $('dstats').textContent = `detail ${tile.res}² over ${S} m (${(S / tile.res).toFixed(2)} m/texel)\n${volumes.length} volumes · tile ${gpuMs.toFixed(1)} ms GPU, ${detail.stats.ms.toFixed(0)} ms with readback`;
+  })();
+  return detailBusy;
+}
+
+function buildDetailMesh(data, tile) {
+  const R = tile.res;
+  const seg = Math.min(R - 1, 1023);
+  const geometry = new THREE.PlaneGeometry(tile.size, tile.size, seg, seg);
+  geometry.rotateX(-Math.PI / 2);
+  const col = new Uint8Array(R * R * 4);
+  const pal = MATERIALS.map((m) => m.color.map((c) => Math.round(c * 255)));
+  for (let i = 0; i < R * R; i++) {
+    const c = pal[data[i * 4 + 1]] ?? [255, 0, 255];
+    col[i * 4] = c[0]; col[i * 4 + 1] = c[1]; col[i * 4 + 2] = c[2]; col[i * 4 + 3] = 255;
+  }
+  const hTex = new THREE.DataTexture(data, R, R, THREE.RGBAFormat, THREE.FloatType);
+  hTex.minFilter = hTex.magFilter = THREE.NearestFilter; hTex.needsUpdate = true;
+  const cTex = new THREE.DataTexture(col, R, R, THREE.RGBAFormat, THREE.UnsignedByteType);
+  cTex.minFilter = cTex.magFilter = THREE.NearestFilter; cTex.colorSpace = THREE.SRGBColorSpace; cTex.needsUpdate = true;
+  const src = texture(hTex), csrc = texture(cTex);
+  const uR = uniform(float(R)), uTexel = uniform(float(tile.size / R));
+  const texel = () => ivec2(clamp(round(uv().mul(uR.sub(1.0))), vec2(0.0), vec2(uR.sub(1.0))));
+  const hAt = (i) => src.load(i).r;
+  const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.9, metalness: 0.0 });
+  material.positionNode = Fn(() => { const p = positionLocal.toVar(); p.y.addAssign(hAt(texel())); return p; })();
+  material.normalNode = Fn(() => {
+    const c = texel();
+    const dx = hAt(c.add(ivec2(1, 0))).sub(hAt(c.sub(ivec2(1, 0)))).div(uTexel.mul(2.0));
+    const dz = hAt(c.add(ivec2(0, 1))).sub(hAt(c.sub(ivec2(0, 1)))).div(uTexel.mul(2.0));
+    return normalize(vec3(dx.negate(), float(1.0), dz.negate()));
+  })();
+  material.colorNode = Fn(() => csrc.load(texel()).rgb)();
+  const m = new THREE.Mesh(geometry, material);
+  m.position.copy(mapToWorld(tile.x + tile.size / 2, 0, tile.z + tile.size / 2));
+  m.frustumCulled = false;
+  return m;
+}
+
+function focusCamera(mx, mz, dist = 900) {
+  const h = cacheHeight(mx, mz);
+  const t = mapToWorld(mx, h, mz);
+  controls.target.copy(t);
+  camera.position.copy(t).add(new THREE.Vector3(-0.55, 0.6, 0.6).multiplyScalar(dist));
+  controls.update();
+}
+
+let downAt = null;
+canvas.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
+canvas.addEventListener('pointerup', (e) => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return; // drag = orbit
+  const tool = $('tool').value;
+  if (tool === 'none') return;
+  const hit = pick(e.clientX, e.clientY);
+  if (!hit) return;
+  const r = Number($('vrad').value);
+  if (tool === 'path') {
+    if (!pendingPathA) { pendingPathA = hit; $('dstats').textContent = 'path: click the other end'; return; }
+    const a = pendingPathA; pendingPathA = null;
+    addVolume({ shape: 'capsule', at: [a.mx, a.h, a.mz], b: [hit.mx, hit.h, hit.mz], layer: 'path', halfWidth: 3, depth: 0.4, shoulder: 5 });
+  } else if (tool === 'rock') {
+    addVolume({ shape: 'sphere', at: [hit.mx, hit.h, hit.mz], radius: r, falloff: r * 0.35, layer: 'rock', amp: 6, freq: 0.06 });
+  } else if (tool === 'cliff') {
+    addVolume({ shape: 'sphere', at: [hit.mx, hit.h, hit.mz], radius: r, falloff: r * 0.25, layer: 'cliff', step: 14, sharp: 0.82 });
+  }
+});
 
 // ---------------------------------------------------------------- run
 
@@ -391,6 +593,7 @@ async function regenerate(overrides = {}) {
     st.stateHash = hashFloat32(state);
     const hashMs = performance.now() - tHash;
     present(state, mat, N);
+    await updateDetail();
     const lv = timings.map((t) => t.fill
       ? `  fill ${t.size}² × ${t.steps} it  ${t.ms.toFixed(0)} ms`
       : `  ${t.size}² × ${t.steps}${t.windSteps ? ` (+${t.windSteps} wind)` : ''} @ ${t.cell.toFixed(1)} m  ${t.ms.toFixed(0)} ms`).join('\n');
@@ -410,6 +613,10 @@ async function regenerate(overrides = {}) {
   }
 }
 $('go').addEventListener('click', () => regenerate());
+$('vrad').addEventListener('input', () => { $('vradv').textContent = $('vrad').value; });
+$('tsize').addEventListener('change', () => { detail.tileSize = Number($('tsize').value); updateDetail(); });
+$('dshow').addEventListener('change', () => { detail.enabled = $('dshow').checked; updateDetail(); });
+$('clearv').addEventListener('click', () => clearVolumes());
 
 async function boot() {
   if (!navigator.gpu) throw new Error('This browser has no WebGPU.');
@@ -424,7 +631,16 @@ async function boot() {
   const l = device.limits;
 
   window.__tf = {
-    ready: true, cfg, stats: null, palette: MATERIALS.map((m) => m.color), bakeMs: null, error: null, regenerate,
+    ready: true, cfg, stats: null, detail: null, volumes, addVolume, clearVolumes, updateDetail, focusCamera,
+    // Test hook: evaluate a tile for a volume list without touching the scene.
+    tileData: async (vols, tile) => {
+      const tex = baker.detailTile(cache, vols, tile, cfg.seed);
+      await device.queue.onSubmittedWorkDone();
+      const d = await baker.readback(tex, tile.res, 4);
+      tex.destroy();
+      return d;
+    },
+    setTile: (size, res) => { detail.tileSize = size; if (res) detail.res = res; return updateDetail(); }, palette: MATERIALS.map((m) => m.color), bakeMs: null, error: null, regenerate,
     adapter: {
       vendor: info.vendor ?? '?', architecture: info.architecture ?? '?', description: info.description ?? '?',
       maxTextureDimension2D: l.maxTextureDimension2D,
