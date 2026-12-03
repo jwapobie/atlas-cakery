@@ -76,25 +76,33 @@ export function materialTable(materials, rockWeights) {
 	return { data, rockCount };
 }
 
-// Influence volumes -> the 4-vec4 records detail_tile.wgsl reads. Shapes: sphere {at, radius},
-// box {at, ext:[x,y,z]}, capsule {at (end A), b (end B)}. Layers: rock {amp, freq}, cliff
-// {step, sharp}, path {halfWidth, depth, shoulder}. falloff in metres, weight 0..1.
+// Per-layer settings for detail_tile (the mask only carries weights).
+export const DEFAULT_LAYERS = { rockAmp: 6, rockFreq: 0.06, cliffStep: 14, cliffSharp: 0.82 };
+
+// Influence volume -> paint_volume record + xz AABB in metres. Shapes: sphere {at, radius},
+// box {at, ext:[x,y,z]}, capsule {at (end A), b (end B)}. Layers: rock, cliff, path
+// {halfWidth, depth, shoulder}. falloff in metres, weight 0..1.
 export const LAYERS = { rock: 1, cliff: 2, path: 3 };
 const SHAPES = { sphere: 0, box: 1, capsule: 2 };
-export function packVolumes(volumes) {
-	const out = new Float32Array(volumes.length * 16);
-	volumes.forEach((v, i) => {
-		const shape = SHAPES[v.shape];
-		const layer = LAYERS[v.layer];
-		if (shape === undefined || layer === undefined) throw new Error(`bad volume ${JSON.stringify(v)}`);
-		const e = v.shape === 'capsule' ? v.b : v.shape === 'box' ? v.ext : [v.radius, 0, 0];
-		let a = 0, b = 0, c = 0;
-		if (v.layer === 'rock') { a = v.amp ?? 6; b = v.freq ?? 0.05; }
-		if (v.layer === 'cliff') { a = v.step ?? 12; b = v.sharp ?? 0.8; }
-		if (v.layer === 'path') { a = v.halfWidth ?? 3; b = v.depth ?? 0.4; c = v.shoulder ?? 4; }
-		out.set([v.at[0], v.at[1], v.at[2], shape, e[0], e[1], e[2], v.falloff ?? 10, layer, v.weight ?? 1, a, b, c, 0, v.seed ?? i + 1, 0], i * 16);
-	});
-	return out;
+export function volumeRecord(v) {
+	const shape = SHAPES[v.shape], layer = LAYERS[v.layer];
+	if (shape === undefined || layer === undefined) throw new Error(`bad volume ${JSON.stringify(v)}`);
+	const fo = v.falloff ?? 10;
+	const hw = v.halfWidth ?? 3, sh = v.shoulder ?? 4;
+	let e, aabb;
+	if (v.shape === 'capsule') {
+		e = v.b;
+		const pad = hw + sh;
+		aabb = [Math.min(v.at[0], v.b[0]) - pad, Math.min(v.at[2], v.b[2]) - pad, Math.max(v.at[0], v.b[0]) + pad, Math.max(v.at[2], v.b[2]) + pad];
+	} else {
+		e = v.shape === 'box' ? v.ext : [v.radius, 0, 0];
+		const rx = v.shape === 'box' ? v.ext[0] : v.radius, rz = v.shape === 'box' ? v.ext[2] : v.radius;
+		aabb = [v.at[0] - rx, v.at[2] - rz, v.at[0] + rx, v.at[2] + rz];
+	}
+	return {
+		v0: [v.at[0], v.at[1], v.at[2], shape], v1: [e[0], e[1], e[2], fo],
+		v2: [layer, v.weight ?? 1, hw, v.depth ?? 0.4], v3: [sh, 0, 0, 0], aabb,
+	};
 }
 
 export const DEFAULT_BAKE = {
@@ -171,6 +179,7 @@ export class Baker {
 			if (p.type === 'f32') dv.setFloat32(p.offset, v, true);
 			else if (p.type === 'u32') dv.setUint32(p.offset, v >>> 0, true);
 			else if (p.type === 'i32') dv.setInt32(p.offset, v | 0, true);
+			else if (p.type === 'vec4f') for (let c = 0; c < 4; c++) dv.setFloat32(p.offset + 4 * c, v[c] ?? 0, true);
 			else throw new Error(`${name}: param type ${p.type}`);
 		}
 		const g = this.device.createBuffer({ label: name + ' params', size: buf.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -410,27 +419,66 @@ export class Baker {
 		return { stateTex: prev.state, matTex, size: N, timings, gpuMs: performance.now() - t0 };
 	}
 
-	// Realtime detail tile from the baked cache. Pure function: same inputs, same tile.
-	// cache = { stateTex, matTex, size, cell }, tile = { x, z, size (m), res }, world coords 0..W.
-	// Returns the rgba32float tile texture (height, material id, layer weight, 0).
-	detailTile(cache, volumes, tile, seed = 1) {
+	// World layer mask (rgba16float): (rock w, cliff w, path w, path target delta). One per cache.
+	createMask(cache, maskCell = 2) {
+		const W = cache.size * cache.cell;
+		const size = Math.ceil(W / maskCell);
+		const mk = (l) => this.device.createTexture({ label: l, size: [size, size], format: 'rgba16float', usage: usageTex() });
+		return { tex: mk('layer mask'), scratch: mk('layer mask scratch'), size, cell: maskCell };
+	}
+
+	// Paint one volume: dispatch over its AABB only, then copy that rect back. Cost ∝ its area.
+	paintVolume(mask, cache, v) {
 		const d = this.device;
-		const packed = packVolumes(volumes);
-		const vbuf = d.createBuffer({ label: 'volumes', size: Math.max(64, packed.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-		if (packed.byteLength) d.queue.writeBuffer(vbuf, 0, packed);
+		const r = volumeRecord(v);
+		const x0 = Math.max(0, Math.floor(r.aabb[0] / mask.cell)), z0 = Math.max(0, Math.floor(r.aabb[1] / mask.cell));
+		const x1 = Math.min(mask.size, Math.ceil(r.aabb[2] / mask.cell) + 1), z1 = Math.min(mask.size, Math.ceil(r.aabb[3] / mask.cell) + 1);
+		if (x1 <= x0 || z1 <= z0) return 0;
+		const ex = x1 - x0, ez = z1 - z0;
+		const pb = this.params('paint_volume', {
+			origin_x: x0, origin_y: z0, extent_x: ex, extent_y: ez, mask_size: mask.size, base_size: cache.size,
+			reserved0: 0, reserved1: 0, mask_cell: mask.cell, base_cell: cache.cell, reserved2: 0, reserved3: 0,
+			v0: r.v0, v1: r.v1, v2: r.v2, v3: r.v3,
+		});
+		const { pipeline } = this.kernel('paint_volume');
+		const enc = d.createCommandEncoder();
+		const pass = enc.beginComputePass();
+		pass.setPipeline(pipeline);
+		pass.setBindGroup(0, this.bind('paint_volume', [pb, cache.stateTex, mask.tex, mask.scratch]));
+		pass.dispatchWorkgroups(Math.ceil(ex / 8), Math.ceil(ez / 8), 1);
+		pass.end();
+		enc.copyTextureToTexture({ texture: mask.scratch, origin: [x0, z0, 0] }, { texture: mask.tex, origin: [x0, z0, 0] }, [ex, ez, 1]);
+		d.queue.submit([enc.finish()]);
+		pb.destroy();
+		return ex * ez;
+	}
+
+	clearMask(mask) {
+		// Recreate instead of clearing: WebGPU zero-initialises new textures.
+		mask.tex.destroy();
+		mask.tex = this.device.createTexture({ label: 'layer mask', size: [mask.size, mask.size], format: 'rgba16float', usage: usageTex() });
+	}
+
+	// Realtime detail tile from the baked cache + layer mask. Pure function; O(1) per texel in the
+	// number of volumes. tile = { x, z, size (m), res }, world coords 0..W.
+	// Returns rgba32float (height, material id, packed layer weights, 0).
+	detailTile(cache, mask, tile, layers = DEFAULT_LAYERS, seed = 1) {
+		const d = this.device;
+		const L = { ...DEFAULT_LAYERS, ...layers };
 		const out = this.tex('detail tile', tile.res, 'rgba32float');
 		const pb = this.params('detail_tile', {
-			res: tile.res, base_size: cache.size, volume_count: volumes.length, seed, path_material: PATH_MATERIAL,
+			res: tile.res, base_size: cache.size, mask_size: mask.size, seed, path_material: PATH_MATERIAL,
 			reserved0: 0, reserved1: 0, reserved2: 0,
-			tile_x: tile.x, tile_z: tile.z, tile_size: tile.size, base_cell: cache.cell,
+			tile_x: tile.x, tile_z: tile.z, tile_size: tile.size, base_cell: cache.cell, mask_cell: mask.cell,
+			rock_amp: L.rockAmp, rock_freq: L.rockFreq, cliff_step: L.cliffStep, cliff_sharp: L.cliffSharp,
+			reserved3: 0, reserved4: 0, reserved5: 0,
 		});
 		const enc = d.createCommandEncoder();
 		const pass = enc.beginComputePass();
-		this.dispatch(pass, 'detail_tile', this.bind('detail_tile', [pb, cache.stateTex, cache.matTex, vbuf, out]), tile.res);
+		this.dispatch(pass, 'detail_tile', this.bind('detail_tile', [pb, cache.stateTex, cache.matTex, mask.tex, out]), tile.res);
 		pass.end();
 		d.queue.submit([enc.finish()]);
 		pb.destroy();
-		vbuf.destroy();
 		return out;
 	}
 

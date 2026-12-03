@@ -667,9 +667,10 @@
         },
         {
           "binding": 3,
-          "kind": "storage_buffer",
-          "name": "VOL",
-          "access": "read"
+          "kind": "texture",
+          "name": "mask",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
         },
         {
           "binding": 4,
@@ -690,7 +691,7 @@
           "type": "u32"
         },
         {
-          "name": "volume_count",
+          "name": "mask_size",
           "type": "u32"
         },
         {
@@ -728,6 +729,151 @@
         {
           "name": "base_cell",
           "type": "f32"
+        },
+        {
+          "name": "mask_cell",
+          "type": "f32"
+        },
+        {
+          "name": "rock_amp",
+          "type": "f32"
+        },
+        {
+          "name": "rock_freq",
+          "type": "f32"
+        },
+        {
+          "name": "cliff_step",
+          "type": "f32"
+        },
+        {
+          "name": "cliff_sharp",
+          "type": "f32"
+        },
+        {
+          "name": "reserved3",
+          "type": "f32"
+        },
+        {
+          "name": "reserved4",
+          "type": "f32"
+        },
+        {
+          "name": "reserved5",
+          "type": "f32"
+        }
+      ]
+    },
+    {
+      "name": "paint_volume",
+      "file": "shaders/paint_volume.wgsl",
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid2",
+        "size_params": [
+          "extent_x",
+          "extent_y"
+        ]
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "PaintParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "base_state",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "mask_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "storage_texture",
+          "name": "mask_out",
+          "format": "rgba16float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": [
+        {
+          "name": "origin_x",
+          "type": "u32"
+        },
+        {
+          "name": "origin_y",
+          "type": "u32"
+        },
+        {
+          "name": "extent_x",
+          "type": "u32"
+        },
+        {
+          "name": "extent_y",
+          "type": "u32"
+        },
+        {
+          "name": "mask_size",
+          "type": "u32"
+        },
+        {
+          "name": "base_size",
+          "type": "u32"
+        },
+        {
+          "name": "reserved0",
+          "type": "u32"
+        },
+        {
+          "name": "reserved1",
+          "type": "u32"
+        },
+        {
+          "name": "mask_cell",
+          "type": "f32"
+        },
+        {
+          "name": "base_cell",
+          "type": "f32"
+        },
+        {
+          "name": "reserved2",
+          "type": "f32"
+        },
+        {
+          "name": "reserved3",
+          "type": "f32"
+        },
+        {
+          "name": "v0",
+          "type": "vec4f"
+        },
+        {
+          "name": "v1",
+          "type": "vec4f"
+        },
+        {
+          "name": "v2",
+          "type": "vec4f"
+        },
+        {
+          "name": "v3",
+          "type": "vec4f"
         }
       ]
     }

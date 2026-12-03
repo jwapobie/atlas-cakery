@@ -279,3 +279,32 @@ bakes), so colour patches look blocky up close. A detail-side material blend wou
 - Fill now converges faster (704 iterations at 1000² vs ~1000) because tilted basins are shallower.
 - 4000²: 9.54 s sim / 9.64 s with readback. Headroom on the M4 is down to ~0.5 s; run-to-run
   spread is ~±0.3 s. If more work lands in the bake, the next lever is rgba16float flux.
+
+---
+
+## 2026-12-03 18:3x EST — jwap: tooltips + O(1) layer masks
+
+Asks: hover tooltips on every parameter; realtime layers only show the last placement (the one
+detail tile follows it); want unlimited volumes painted into a per-layer mask so evaluation is
+~O(1) in volume count.
+
+**Design**
+- World-covering layer mask `rgba16float` at `maskCell` (default 2 m): r = rock weight,
+  g = cliff weight, b = path weight, a = path target height *delta* (target − base; f16 keeps cm
+  precision on a delta, not on an absolute height).
+- `paint_volume` kernel: one volume per dispatch, dispatched over that volume's AABB only, reads
+  mask (texture) writes a scratch storage texture, host copies the AABB back. Combine is order-
+  independent: rock/cliff = max; path keeps whichever weight is larger (ties keep the old value).
+  Placement cost ∝ the volume's area; removal = clear + repaint all.
+- `detail_tile` drops the volume loop and samples the mask bilinearly → per-texel cost is O(1)
+  in volume count. Per-volume layer params (rock amp/freq, cliff step/sharp) become per-layer
+  globals in the layer panel; per-volume control is weight + shape. Fixed order: rock, cliff, path.
+- Demo: the whole map is re-evaluated through detail_tile at display res after each paint, so every
+  volume shows; the 0.5 m tile still follows the last click. Mask overlay toggle.
+
+## 2026-12-03 — CP5.6: tooltips + per-layer world mask (verified)
+- Every UI control has a hover tooltip (`TIPS` map in index.html → row/element `title`).
+- Realtime volumes now paint a world rgba16float mask at 2 m (rock w, cliff w, path w, path target Δ) via `paint_volume.wgsl`, dispatched over each volume's AABB only. `detail_tile` reads the mask → evaluation cost independent of volume count.
+- Whole map is relayered at display res, so every placed volume shows (previously only the latest). Mask overlay toggle added.
+- Tradeoff: rock amp / cliff step are per-layer globals now; per-volume = shape + weight (strength) + path width.
+- Verified: test.js all green (no change outside volume, deterministic, order-independent); tile 1 vol 42 ms vs 300 vols 65 ms (diff = paint cost); 38-volume screenshot OK, no console errors.

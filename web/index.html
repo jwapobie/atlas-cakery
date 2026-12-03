@@ -68,6 +68,11 @@
   <div class="row"><label>click tool</label>
     <select id="tool"><option value="none">orbit only</option><option value="rock" selected>rock noise</option><option value="cliff">cliff terraces</option><option value="path">path (2 clicks)</option></select></div>
   <div class="row"><label>radius m</label><input id="vrad" type="range" min="20" max="400" step="10" value="140"><span class="val" id="vradv">140</span></div>
+  <div class="row"><label>strength</label><input id="vw" type="range" min="0.1" max="1" step="0.05" value="1"><span class="val" id="vwv">1</span></div>
+  <div class="row"><label>path width m</label><input id="pathw" type="range" min="2" max="20" step="1" value="6"><span class="val" id="pathwv">6</span></div>
+  <div class="row"><label>rock amp m</label><input id="ramp" type="range" min="0" max="20" step="0.5" value="6"><span class="val" id="rampv">6</span></div>
+  <div class="row"><label>cliff step m</label><input id="cstep" type="range" min="2" max="40" step="1" value="14"><span class="val" id="cstepv">14</span></div>
+  <div class="row"><label>show mask</label><input id="mshow" type="checkbox"><span class="val"></span></div>
   <div class="row"><label>tile</label>
     <select id="tsize"><option value="256">256 m @ 0.25 m</option><option value="512" selected>512 m @ 0.5 m</option><option value="1024">1024 m @ 1 m</option></select></div>
   <div class="row"><label>show detail</label><input id="dshow" type="checkbox" checked><span class="val"></span></div>
@@ -91,7 +96,7 @@
 import * as THREE from 'three/webgpu';
 import { Fn, uv, positionLocal, vec3, vec4, ivec2, vec2, float, texture, uniform, normalize, clamp, round, mix, smoothstep, select, step } from 'three/tsl';
 import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/controls/OrbitControls.js';
-import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION, MATERIALS, PRESETS, LAYERS } from './bake.js';
+import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION, MATERIALS, PRESETS, LAYERS, DEFAULT_LAYERS } from './bake.js';
 
 const $ = (id) => document.getElementById(id);
 const statsEl = $('stats');
@@ -296,7 +301,14 @@ function displayData(state, mat, N) {
       for (let by = 0; by < f; by++) for (let bx = 0; bx < f; bx++) w = Math.max(w, state[((y * f + by) * N + x * f + bx) * 4 + 1]);
       out[o + 1] = w; out[o + 2] = state[i0 + 2]; out[o + 3] = state[i0 + 3];
     }
-    const c = mat ? pal[mat[i0]] ?? [255, 0, 255] : [120, 122, 105];
+    let c = mat ? pal[mat[i0]] ?? [255, 0, 255] : [120, 122, 105];
+    if (mat && mat.layered && cfg.showMask) {
+      // Layer mask overlay: rock red, cliff yellow, path cyan.
+      const t = (cc, k, w) => cc.map((v, n) => v + (k[n] - v) * w * 0.65);
+      c = t(c, [255, 90, 60], mat[i0 + 1] / 255);
+      c = t(c, [255, 210, 60], mat[i0 + 2] / 255);
+      c = t(c, [60, 220, 255], mat[i0 + 3] / 255);
+    }
     col[o] = c[0]; col[o + 1] = c[1]; col[o + 2] = c[2]; col[o + 3] = 255;
   }
   return { data: out, col, M };
@@ -387,9 +399,16 @@ const volumes = [];
 let detailMesh = null, gizmos = null, pendingPathA = null;
 const detail = { enabled: true, tileSize: 512, res: 1024, center: null, stats: null };
 
+const layerCfg = { ...DEFAULT_LAYERS };
+let mask = null;
 function setCache(c) {
   if (cache) { cache.stateTex.destroy(); cache.matTex.destroy(); }
+  if (mask) { mask.tex.destroy(); mask.scratch.destroy(); mask = null; }
   cache = c;
+  if (cache) {
+    mask = baker.createMask(cache, 2);
+    for (const v of volumes) baker.paintVolume(mask, cache, v); // volumes survive a rebake
+  }
 }
 
 const mapToWorld = (mx, my, mz) => new THREE.Vector3(mx - cfg.worldSize / 2, my, cfg.worldSize / 2 - mz);
@@ -429,8 +448,10 @@ function pick(clientX, clientY) {
   return null;
 }
 
-function addVolume(v, { focus = true } = {}) {
+function addVolume(v, { focus = true, update = true } = {}) {
   volumes.push(v);
+  if (cache) baker.paintVolume(mask, cache, v);
+  if (!update) return Promise.resolve();
   if (focus) detail.center = v.shape === 'capsule' ? [(v.at[0] + v.b[0]) / 2, (v.at[2] + v.b[2]) / 2] : [v.at[0], v.at[2]];
   return updateDetail();
 }
@@ -438,6 +459,7 @@ function addVolume(v, { focus = true } = {}) {
 function clearVolumes() {
   volumes.length = 0;
   pendingPathA = null;
+  if (mask) baker.clearMask(mask);
   return updateDetail();
 }
 
@@ -474,30 +496,51 @@ async function updateDetail() {
     drawGizmos();
     if (detailMesh) { scene.remove(detailMesh); detailMesh.geometry.dispose(); detailMesh.material.dispose(); detailMesh = null; }
     uTileRect.value.set(-1, -1, -1, -1);
-    if (!cache || !detail.enabled || !detail.center) { detail.stats = null; return; }
-    const W = cfg.worldSize, S = Math.min(detail.tileSize, W);
+    if (!cache) { detail.stats = null; return; }
+    const W = cfg.worldSize;
+    // 1) Whole map through the layer stack at display resolution, so every volume shows.
+    const tw = performance.now();
+    const M = Math.min(cache.size, DISPLAY_MAX);
+    let worldMs = 0;
+    if (volumes.length) {
+      const wt = baker.detailTile(cache, mask, { x: 0, z: 0, size: W, res: M }, layerCfg, cfg.seed);
+      const wd = await baker.readback(wt, M, 4);
+      wt.destroy();
+      worldMs = performance.now() - tw;
+      const f = cache.size / M, st = new Float32Array(M * M * 4), mt = new Uint8Array(M * M * 4);
+      for (let y = 0; y < M; y++) for (let x = 0; x < M; x++) {
+        const i = y * M + x, j = (Math.floor(y * f) * cache.size + Math.floor(x * f)) * 4, pk = wd[i * 4 + 2];
+        st[i * 4] = wd[i * 4]; st[i * 4 + 1] = cache.state[j + 1]; st[i * 4 + 2] = cache.state[j + 2]; st[i * 4 + 3] = cache.state[j + 3];
+        mt[i * 4] = wd[i * 4 + 1]; mt[i * 4 + 1] = pk % 256; mt[i * 4 + 2] = Math.floor(pk / 256) % 256; mt[i * 4 + 3] = Math.floor(pk / 65536);
+      }
+      mt.layered = true;
+      present(st, mt, M);
+    } else if (window.__tf.lastState) {
+      present(window.__tf.lastState, window.__tf.lastMat, cache.size);
+    }
+    // 2) Full-density tile around the last placement.
+    if (!detail.enabled || !detail.center) { detail.stats = { volumes: volumes.length, worldMs }; window.__tf.detail = detail.stats; return; }
+    const S = Math.min(detail.tileSize, W);
     const x0 = Math.min(W - S, Math.max(0, detail.center[0] - S / 2)), z0 = Math.min(W - S, Math.max(0, detail.center[1] - S / 2));
     const tile = { x: x0, z: z0, size: S, res: detail.res };
     const t0 = performance.now();
-    const tex = baker.detailTile(cache, volumes, tile, cfg.seed);
+    const tex = baker.detailTile(cache, mask, tile, layerCfg, cfg.seed);
     await device.queue.onSubmittedWorkDone();
     const gpuMs = performance.now() - t0;
     const data = await baker.readback(tex, tile.res, 4);
     tex.destroy();
     detailMesh = buildDetailMesh(data, tile);
     scene.add(detailMesh);
-    // Sink the base a hair inside the tile edge so the seam stays covered.
     const e = S / tile.res;
     uTileRect.value.set(x0 + e, z0 + e, x0 + S - e, z0 + S - e);
-    let bad = 0, wmax = 0, pathTexels = 0;
+    let bad = 0, pathTexels = 0;
     for (let i = 0; i < tile.res * tile.res; i++) {
       if (!Number.isFinite(data[i * 4])) bad++;
-      wmax = Math.max(wmax, data[i * 4 + 2]);
       if (data[i * 4 + 1] === 5) pathTexels++;
     }
-    detail.stats = { gpuMs, ms: performance.now() - t0, tile, volumes: volumes.length, bad, wmax, pathTexels, hash: hashFloat32(data) };
+    detail.stats = { gpuMs, worldMs, ms: performance.now() - t0, tile, volumes: volumes.length, bad, pathTexels, hash: hashFloat32(data) };
     window.__tf.detail = detail.stats;
-    $('dstats').textContent = `detail ${tile.res}² over ${S} m (${(S / tile.res).toFixed(2)} m/texel)\n${volumes.length} volumes · tile ${gpuMs.toFixed(1)} ms GPU, ${detail.stats.ms.toFixed(0)} ms with readback`;
+    $('dstats').textContent = `${volumes.length} volumes · map ${M}² relayered in ${worldMs.toFixed(0)} ms\ndetail ${tile.res}² over ${S} m (${(S / tile.res).toFixed(2)} m/texel) · ${gpuMs.toFixed(1)} ms GPU`;
   })();
   return detailBusy;
 }
@@ -553,14 +596,13 @@ canvas.addEventListener('pointerup', (e) => {
   const hit = pick(e.clientX, e.clientY);
   if (!hit) return;
   const r = Number($('vrad').value);
+  const wgt = Number($('vw').value);
   if (tool === 'path') {
     if (!pendingPathA) { pendingPathA = hit; $('dstats').textContent = 'path: click the other end'; return; }
     const a = pendingPathA; pendingPathA = null;
-    addVolume({ shape: 'capsule', at: [a.mx, a.h, a.mz], b: [hit.mx, hit.h, hit.mz], layer: 'path', halfWidth: 3, depth: 0.4, shoulder: 5 });
-  } else if (tool === 'rock') {
-    addVolume({ shape: 'sphere', at: [hit.mx, hit.h, hit.mz], radius: r, falloff: r * 0.35, layer: 'rock', amp: 6, freq: 0.06 });
-  } else if (tool === 'cliff') {
-    addVolume({ shape: 'sphere', at: [hit.mx, hit.h, hit.mz], radius: r, falloff: r * 0.25, layer: 'cliff', step: 14, sharp: 0.82 });
+    addVolume({ shape: 'capsule', at: [a.mx, a.h, a.mz], b: [hit.mx, hit.h, hit.mz], layer: 'path', halfWidth: Number($('pathw').value) / 2, depth: 0.4, shoulder: 5, weight: wgt });
+  } else {
+    addVolume({ shape: 'sphere', at: [hit.mx, hit.h, hit.mz], radius: r, falloff: r * 0.3, layer: tool, weight: wgt });
   }
 });
 
@@ -619,6 +661,8 @@ async function regenerate(overrides = {}) {
     st.hash = hashFloat32(heights);
     st.stateHash = hashFloat32(state);
     const hashMs = performance.now() - tHash;
+    window.__tf.lastState = state;
+    window.__tf.lastMat = mat;
     present(state, mat, N);
     await updateDetail();
     const lv = timings.map((t) => t.fill
@@ -640,6 +684,47 @@ async function regenerate(overrides = {}) {
   }
 }
 $('go').addEventListener('click', () => regenerate());
+// Hover tooltips for every control (on the whole row so the label works too).
+const TIPS = {
+ "size": "Bake resolution. The world is always 8000 m, so this sets metres per texel (4000² = 2 m). Cost grows linearly with texel count.",
+ "seed": "Random seed for every noise field (height, rain, strata, rock picks). Same seed + same settings = identical bake.",
+ "amp": "Maximum relief of the base noise, in metres.",
+ "freq": "Base noise frequency across the map. Higher = more, smaller mountains.",
+ "ridge": "Blend from rounded fBm hills (0) to sharp ridged mountains (1).",
+ "warp": "Domain warp strength: bends the noise so ridges and valleys meander.",
+ "oct": "Noise octaves: more = finer detail in the base before erosion.",
+ "tilt": "Regional slope as a fraction of amplitude. The whole map falls toward one edge, so basins drain to that coast.",
+ "tiltd": "Direction the land falls toward, in degrees.",
+ "cont": "Continent mask strength: very-low-frequency variation between broad lowlands (35% relief) and uplands.",
+ "plat": "Terrace the base into flat benches with steep risers (mesas). The mesa preset turns this on.",
+ "preset": "Material + climate bundle: rock types and weights, strata thickness, rain, wind, plateau.",
+ "wdir": "Direction the wind blows toward, in degrees.",
+ "wmul": "Multiplier on wind lift (moving loose sand) and abrasion (wearing exposed rock).",
+ "ero": "Run the erosion/wind sim. Off = raw base noise only (fast).",
+ "stepx": "Multiplier on sim steps per level. More = deeper valleys and longer rivers, linearly slower.",
+ "rain": "Rain rate (m/s at rain multiplier 1). Drives how much water, and so erosion, there is.",
+ "cap": "Multiplier on sediment capacity: how much material flowing water can carry, i.e. erosion strength.",
+ "therm": "Talus slumping rate: how fast slopes steeper than their material angle collapse.",
+ "filld": "Pits shallower than this (m) are filled before the sim; deeper basins start as lakes at their spill level.",
+ "showw": "Tint standing water blue (display only).",
+ "tool": "What a click on the terrain places. Path needs two clicks (start, end). Drag to orbit.",
+ "vrad": "Radius of placed rock/cliff volumes, in metres (falloff is 30% of it).",
+ "vw": "Strength (weight 0..1) of the next placed volume. Overlaps keep the strongest per layer.",
+ "pathw": "Width of the next path, in metres (plus a 5 m blended shoulder).",
+ "ramp": "Rock noise amplitude in metres, for all rock volumes (only applies on rock, not sediment).",
+ "cstep": "Cliff terrace step height in metres, for all cliff volumes.",
+ "mshow": "Overlay the painted layer mask on the map: rock red, cliff yellow, path cyan.",
+ "tsize": "Size of the full-density detail tile shown around the last placement.",
+ "dshow": "Show the full-density detail tile.",
+ "clearv": "Remove every volume and clear the layer mask.",
+ "go": "Run the bake with the current settings (~9 s at 4000²)."
+};
+for (const [id, tip] of Object.entries(TIPS)) {
+  const el = $(id);
+  if (!el) continue;
+  (el.closest('.row') ?? el).title = tip;
+  el.title = tip;
+}
 // Presets carry base-shape defaults (plateau); picking one moves the sliders, which stay editable.
 function applyPresetNoise(name) {
   const n = { plateau: 0, plateauStep: 44, plateauSharp: 0.8, ...(PRESETS[name]?.noise ?? {}) };
@@ -647,7 +732,11 @@ function applyPresetNoise(name) {
   $('plat').value = n.plateau; $('platv').textContent = n.plateau;
 }
 $('preset').addEventListener('change', () => applyPresetNoise($('preset').value));
-$('vrad').addEventListener('input', () => { $('vradv').textContent = $('vrad').value; });
+for (const id of ['vrad', 'vw', 'pathw', 'ramp', 'cstep']) $(id).addEventListener('input', () => { $(id + 'v').textContent = $(id).value; });
+// Layer settings are global per layer: re-evaluate, no repaint needed.
+$('ramp').addEventListener('change', () => { layerCfg.rockAmp = Number($('ramp').value); updateDetail(); });
+$('cstep').addEventListener('change', () => { layerCfg.cliffStep = Number($('cstep').value); updateDetail(); });
+$('mshow').addEventListener('change', () => { cfg.showMask = $('mshow').checked; updateDetail(); });
 $('tsize').addEventListener('change', () => { detail.tileSize = Number($('tsize').value); updateDetail(); });
 $('dshow').addEventListener('change', () => { detail.enabled = $('dshow').checked; updateDetail(); });
 $('clearv').addEventListener('click', () => clearVolumes());
@@ -668,7 +757,10 @@ async function boot() {
     ready: true, cfg, stats: null, detail: null, volumes, addVolume, clearVolumes, updateDetail, focusCamera,
     // Test hook: evaluate a tile for a volume list without touching the scene.
     tileData: async (vols, tile) => {
-      const tex = baker.detailTile(cache, vols, tile, cfg.seed);
+      const m = baker.createMask(cache, 2);
+      for (const v of vols) baker.paintVolume(m, cache, v);
+      const tex = baker.detailTile(cache, m, tile, layerCfg, cfg.seed);
+      m.tex.destroy(); m.scratch.destroy();
       await device.queue.onSubmittedWorkDone();
       const d = await baker.readback(tex, tile.res, 4);
       tex.destroy();

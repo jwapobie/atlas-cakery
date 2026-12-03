@@ -86,7 +86,7 @@ const ok = (cond, msg, extra = '') => {
     const h0 = tf.cfg ? null : null;
     const base = await tf.tileData([], tile);
     const far = await tf.tileData([{ shape: 'sphere', at: [500, 0, 500], radius: 100, falloff: 20, layer: 'cliff' }], tile);
-    const vol = { shape: 'sphere', at: [c[0], 0, c[1]], radius: 100, falloff: 20, layer: 'cliff', step: 10, sharp: 0.8 };
+    const vol = { shape: 'sphere', at: [c[0], 0, c[1]], radius: 100, falloff: 20, layer: 'cliff' };
     // y of the sphere centre = surface height there, so the sphere actually touches the ground
     const mid = (512 * 1024 + 512) * 4;
     vol.at[1] = base[mid];
@@ -99,24 +99,34 @@ const ok = (cond, msg, extra = '') => {
       const dx = mx - c[0], dz = mz - c[1], dy = base[i] - vol.at[1];
       const d = Math.hypot(dx, dy, dz);
       if (!Number.isFinite(one[i])) bad++;
-      if (d > vol.radius + 1) outsideDiff = Math.max(outsideDiff, Math.abs(one[i] - base[i]));
+      if (d > vol.radius + 4) outsideDiff = Math.max(outsideDiff, Math.abs(one[i] - base[i]));
       else if (d < vol.radius - vol.falloff && Math.abs(one[i] - base[i]) > 0.01) insideChanged++;
     }
     let farDiff = 0;
     for (let i = 0; i < base.length; i += 4) farDiff = Math.max(farDiff, Math.abs(far[i] - base[i]));
     let same = true;
     for (let i = 0; i < one.length; i++) if (one[i] !== one2[i]) { same = false; break; }
-    const t0 = performance.now();
-    for (let k = 0; k < 10; k++) await tf.tileData([vol, vol, vol], tile);
-    const msPer = (performance.now() - t0) / 10;
-    return { outsideDiff, insideChanged, farDiff, same, bad, msPer };
+    // Order independence: same volumes painted in a different order give the same tile.
+    const v2 = { shape: 'sphere', at: [c[0] + 60, vol.at[1], c[1]], radius: 80, falloff: 20, layer: 'rock', weight: 0.7 };
+    const v3 = { shape: 'capsule', at: [c[0] - 200, 0, c[1] - 40], b: [c[0] + 200, 0, c[1] + 40], layer: 'path', halfWidth: 3 };
+    const ab = await tf.tileData([vol, v2, v3], tile), ba = await tf.tileData([v3, v2, vol], tile);
+    let orderSame = true;
+    for (let i = 0; i < ab.length; i++) if (ab[i] !== ba[i]) { orderSame = false; break; }
+    // O(1): tile cost with 1 vs 300 painted volumes.
+    const many = [];
+    for (let k = 0; k < 300; k++) many.push({ shape: 'sphere', at: [tile.x + (k % 20) * 25, vol.at[1], tile.z + Math.floor(k / 20) * 30], radius: 40, falloff: 10, layer: k % 2 ? 'rock' : 'cliff' });
+    const time = async (vs) => { const t0 = performance.now(); for (let k = 0; k < 5; k++) await tf.tileData(vs, tile); return (performance.now() - t0) / 5; };
+    await time([vol]);
+    const one1 = await time([vol]), many1 = await time(many);
+    return { outsideDiff, insideChanged, farDiff, same, bad, orderSame, one1, many1 };
   });
   ok(det.bad === 0, 'detail: finite');
   ok(det.farDiff === 0, 'detail: a volume outside the tile changes nothing', String(det.farDiff));
   ok(det.outsideDiff === 0, 'detail: no change outside the volume', String(det.outsideDiff));
   ok(det.insideChanged > 1000, 'detail: layer applies inside the volume', `${det.insideChanged} texels changed`);
   ok(det.same, 'detail: deterministic');
-  console.log(`  detail tile 1024² (0.5 m) incl. readback: ${det.msPer.toFixed(1)} ms`);
+  ok(det.orderSame, 'detail: volume paint order does not matter');
+  console.log(`  detail tile 1024² incl. paint + readback: 1 volume ${det.one1.toFixed(1)} ms, 300 volumes ${det.many1.toFixed(1)} ms`);
 
   if (BIG) {
     const b = await bake({ size: 4000, seed: 1337, erode: true, preset: 'alpine' });

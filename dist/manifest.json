@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T19:05:13.382Z",
+  "generatedAt": "2026-12-03T23:32:52.331Z",
   "kernels": {
     "base_height": {
       "entry": "main",
@@ -2154,9 +2154,10 @@
         },
         {
           "binding": 3,
-          "kind": "storage_buffer",
-          "name": "VOL",
-          "access": "read"
+          "kind": "texture",
+          "name": "mask",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
         },
         {
           "binding": 4,
@@ -2183,7 +2184,7 @@
           "size": 4
         },
         {
-          "name": "volume_count",
+          "name": "mask_size",
           "type": "u32",
           "wgslType": "u32",
           "offset": 8,
@@ -2251,11 +2252,229 @@
           "wgslType": "f32",
           "offset": 44,
           "size": 4
+        },
+        {
+          "name": "mask_cell",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 48,
+          "size": 4
+        },
+        {
+          "name": "rock_amp",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 52,
+          "size": 4
+        },
+        {
+          "name": "rock_freq",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 56,
+          "size": 4
+        },
+        {
+          "name": "cliff_step",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 60,
+          "size": 4
+        },
+        {
+          "name": "cliff_sharp",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 64,
+          "size": 4
+        },
+        {
+          "name": "reserved3",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 68,
+          "size": 4
+        },
+        {
+          "name": "reserved4",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 72,
+          "size": 4
+        },
+        {
+          "name": "reserved5",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 76,
+          "size": 4
         }
       ],
-      "paramsBytes": 48,
+      "paramsBytes": 80,
       "paramSet": null,
       "source": "kernels/detail_tile.wgsl"
+    },
+    "paint_volume": {
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid2",
+        "size_params": [
+          "extent_x",
+          "extent_y"
+        ]
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "PaintParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "base_state",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "mask_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "storage_texture",
+          "name": "mask_out",
+          "format": "rgba16float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": [
+        {
+          "name": "origin_x",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 0,
+          "size": 4
+        },
+        {
+          "name": "origin_y",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 4,
+          "size": 4
+        },
+        {
+          "name": "extent_x",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 8,
+          "size": 4
+        },
+        {
+          "name": "extent_y",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 12,
+          "size": 4
+        },
+        {
+          "name": "mask_size",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 16,
+          "size": 4
+        },
+        {
+          "name": "base_size",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 20,
+          "size": 4
+        },
+        {
+          "name": "reserved0",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 24,
+          "size": 4
+        },
+        {
+          "name": "reserved1",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 28,
+          "size": 4
+        },
+        {
+          "name": "mask_cell",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 32,
+          "size": 4
+        },
+        {
+          "name": "base_cell",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 36,
+          "size": 4
+        },
+        {
+          "name": "reserved2",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 40,
+          "size": 4
+        },
+        {
+          "name": "reserved3",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 44,
+          "size": 4
+        },
+        {
+          "name": "v0",
+          "type": "vec4f",
+          "wgslType": "vec4<f32>",
+          "offset": 48,
+          "size": 16
+        },
+        {
+          "name": "v1",
+          "type": "vec4f",
+          "wgslType": "vec4<f32>",
+          "offset": 64,
+          "size": 16
+        },
+        {
+          "name": "v2",
+          "type": "vec4f",
+          "wgslType": "vec4<f32>",
+          "offset": 80,
+          "size": 16
+        },
+        {
+          "name": "v3",
+          "type": "vec4f",
+          "wgslType": "vec4<f32>",
+          "offset": 96,
+          "size": 16
+        }
+      ],
+      "paramsBytes": 112,
+      "paramSet": null,
+      "source": "kernels/paint_volume.wgsl"
     }
   }
 }

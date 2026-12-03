@@ -4,22 +4,19 @@
 // tile at any time in any order (D4). World coordinates run 0..base_size*base_cell on x and z,
 // with base texel i centred at (i + 0.5) * base_cell.
 //
-// Volumes are a storage buffer, 4 vec4 per record (all vec4 so WGSL, std430 and C# agree):
-//   v0 = (x, y, z, shape)    shape 0 sphere, 1 box, 2 capsule (x,y,z = end A)
-//   v1 = (ex, ey, ez, falloff) box half-extents / sphere radius in ex / capsule end B; falloff in m
-//   v2 = (layer, weight, a, b)
-//   v3 = (c, d, seed, 0)
-// Layers: 1 rock_noise (a = amplitude m, b = frequency 1/m; rock surfaces only)
-//         2 cliff      (a = step height m, b = sharpness 0..1)
-//         3 path       (a = half-width m, b = depth m, c = shoulder m; material -> P.path_material)
-// Volumes apply in list order. Output: (height, material id, total layer weight, 0).
+// Layers come from the world layer mask painted by paint_volume.wgsl, sampled bilinearly, so the
+// per-texel cost does not depend on how many volumes were placed:
+//   mask = (rock w, cliff w, path w, path target height delta)
+// Layer settings are per layer (P.rock_*, P.cliff_*). Fixed order: rock noise (rock surfaces
+// only), cliff terraces, path (flatten to the painted target, material -> P.path_material).
+// Output: (height, material id, packed weights r + g*256 + b*65536 in 0..255 each, 0).
 //#include "common/noise.wgsl"
 //#include "common/grid.wgsl"
 
 struct DetailParams {
     res: u32,
     base_size: u32,
-    volume_count: u32,
+    mask_size: u32,
     seed: u32,
     path_material: u32,
     reserved0: u32,
@@ -29,12 +26,20 @@ struct DetailParams {
     tile_z: f32,
     tile_size: f32,
     base_cell: f32,
+    mask_cell: f32,
+    rock_amp: f32,
+    rock_freq: f32,
+    cliff_step: f32,
+    cliff_sharp: f32,
+    reserved3: f32,
+    reserved4: f32,
+    reserved5: f32,
 };
 
 @group(0) @binding(0) var<uniform> P: DetailParams;
 @group(0) @binding(1) var base_state: texture_2d<f32>;
 @group(0) @binding(2) var base_mat: texture_2d<f32>;
-@group(0) @binding(3) var<storage, read> VOL: array<vec4<f32>>;
+@group(0) @binding(3) var mask: texture_2d<f32>;
 @group(0) @binding(4) var tile_out: texture_storage_2d<rgba32float, write>;
 
 fn base_h(i: vec2<i32>) -> f32 {
@@ -93,31 +98,17 @@ fn rock_frac(xz: vec2<f32>) -> f32 {
     return mix(mix(r.x, r.y, a.x), mix(r.z, r.w, a.x), a.y);
 }
 
-// Distance from p to segment ab (xz) and the segment parameter.
-fn seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let ab = b - a;
-    let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
-    return vec2<f32>(length(p - (a + ab * t)), t);
-}
-
-// Shape weight in 0..1 with a linear-ish smooth falloff band at the boundary.
-fn volume_weight(v: u32, p: vec3<f32>) -> f32 {
-    let v0 = VOL[v * 4u];
-    let v1 = VOL[v * 4u + 1u];
-    let fo = max(v1.w, 1e-3);
-    let shape = u32(v0.w);
-    if (shape == 0u) {
-        let d = length(p - v0.xyz);
-        return 1.0 - smoothstep(v1.x - fo, v1.x, d);
-    }
-    if (shape == 1u) {
-        let q = abs(p - v0.xyz) - v1.xyz; // > 0 outside along an axis
-        let outside = length(max(q, vec3<f32>(0.0)));
-        let inside = min(max(q.x, max(q.y, q.z)), 0.0);
-        return 1.0 - smoothstep(-fo, 0.0, outside + inside);
-    }
-    // capsule: footprint only, width comes from the layer (path half-width + shoulder)
-    return 1.0;
+fn mask_at(xz: vec2<f32>) -> vec4<f32> {
+    let q = xz / P.mask_cell - vec2<f32>(0.5);
+    let f = floor(q);
+    let a = q - f;
+    let i = vec2<i32>(f);
+    let n = i32(P.mask_size);
+    let m00 = textureLoad(mask, clamp_grid(i, n), 0);
+    let m10 = textureLoad(mask, clamp_grid(i + vec2<i32>(1, 0), n), 0);
+    let m01 = textureLoad(mask, clamp_grid(i + vec2<i32>(0, 1), n), 0);
+    let m11 = textureLoad(mask, clamp_grid(i + vec2<i32>(1, 1), n), 0);
+    return mix(mix(m00, m10, a.x), mix(m01, m11, a.x), a.y);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -129,57 +120,31 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let xz = vec2<f32>(P.tile_x, P.tile_z) + (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * texel;
     var h = height_at(xz);
     var mat = material_at(xz);
-    let h0 = h;
-    var wsum = 0.0;
+    let m = mask_at(xz);
 
-    for (var v = 0u; v < P.volume_count; v = v + 1u) {
-        let v0 = VOL[v * 4u];
-        let v1 = VOL[v * 4u + 1u];
-        let v2 = VOL[v * 4u + 2u];
-        let v3 = VOL[v * 4u + 3u];
-        let layer = u32(v2.x);
-        let p = vec3<f32>(xz.x, h0, xz.y);
-        var w = volume_weight(v, p) * v2.y;
-        let vseed = P.seed ^ u32(v3.z);
-
-        if (layer == 1u) {
-            // Rock noise: only where the cache says rock (sediment stays smooth), and not on paths
-            // laid by earlier volumes.
-            w = w * rock_frac(xz);
-            if (w > 0.0 && mat != P.path_material) {
-                let n = ridged2(xz * v2.w, vseed + 31u, 5u, 2.1, 0.5) - 0.35;
-                h = h + w * v2.z * n;
-            } else {
-                w = 0.0;
-            }
-        } else if (layer == 2u) {
-            // Cliff terraces: quantise height into steps with a steep riser.
-            if (w > 0.0) {
-                let step = max(v2.z, 0.1);
-                let s = h / step;
-                let fl = floor(s);
-                let k = clamp(v2.w, 0.0, 0.98);
-                let riser = smoothstep(k, 1.0, s - fl);
-                h = mix(h, (fl + riser) * step, w);
-            }
-        } else if (layer == 3u) {
-            // Path along segment A-B: flat across, follows the terrain along its length.
-            let sd = seg_dist(xz, v0.xz, v1.xz);
-            let half_w = v2.z;
-            let shoulder = max(v3.x, 0.5);
-            let pw = 1.0 - smoothstep(half_w, half_w + shoulder, sd.x);
-            w = pw * v2.y;
-            if (w > 0.0) {
-                let centre = mix(v0.xz, v1.xz, sd.y);
-                let target_h = height_at(centre) - v2.w;
-                h = mix(h, target_h, w);
-                if (sd.x < half_w) {
-                    mat = P.path_material;
-                }
-            }
-        }
-        wsum = wsum + w;
+    // Rock noise: only where the cache says rock (sediment stays smooth).
+    let wr = clamp(m.x, 0.0, 1.0) * rock_frac(xz);
+    if (wr > 0.0) {
+        let n = ridged2(xz * P.rock_freq, P.seed + 31u, 5u, 2.1, 0.5) - 0.35;
+        h = h + wr * P.rock_amp * n;
     }
-
-    textureStore(tile_out, gid.xy, vec4<f32>(h, f32(mat), wsum, 0.0));
+    // Cliff terraces: quantise height into steps with a steep riser.
+    let wc = clamp(m.y, 0.0, 1.0);
+    if (wc > 0.0) {
+        let st = max(P.cliff_step, 0.1);
+        let q = h / st;
+        let fl = floor(q);
+        let riser = smoothstep(clamp(P.cliff_sharp, 0.0, 0.98), 1.0, q - fl);
+        h = mix(h, (fl + riser) * st, wc);
+    }
+    // Path: flatten toward the painted target (base + delta); the core becomes gravel.
+    let wp = clamp(m.z, 0.0, 1.0);
+    if (wp > 0.0) {
+        h = mix(h, height_at(xz) + m.w, wp);
+        if (wp > 0.97) {
+            mat = P.path_material;
+        }
+    }
+    let packed = floor(wr * 255.0 + 0.5) + floor(wc * 255.0 + 0.5) * 256.0 + floor(wp * 255.0 + 0.5) * 65536.0;
+    textureStore(tile_out, gid.xy, vec4<f32>(h, f32(mat), packed, 0.0));
 }
