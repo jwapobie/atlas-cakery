@@ -79,6 +79,38 @@
         {
           "name": "sea_level",
           "type": "f32"
+        },
+        {
+          "name": "tilt",
+          "type": "f32"
+        },
+        {
+          "name": "tilt_dir_x",
+          "type": "f32"
+        },
+        {
+          "name": "tilt_dir_y",
+          "type": "f32"
+        },
+        {
+          "name": "continent",
+          "type": "f32"
+        },
+        {
+          "name": "continent_freq",
+          "type": "f32"
+        },
+        {
+          "name": "plateau",
+          "type": "f32"
+        },
+        {
+          "name": "plateau_step",
+          "type": "f32"
+        },
+        {
+          "name": "plateau_sharp",
+          "type": "f32"
         }
       ]
     },

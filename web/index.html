@@ -48,6 +48,10 @@
   <div class="row"><label>ridge</label><input id="ridge" type="range" min="0" max="1" step="0.01" value="0.55"><span class="val" id="ridgev">0.55</span></div>
   <div class="row"><label>warp</label><input id="warp" type="range" min="0" max="1.2" step="0.02" value="0.35"><span class="val" id="warpv">0.35</span></div>
   <div class="row"><label>octaves</label><input id="oct" type="range" min="1" max="10" step="1" value="6"><span class="val" id="octv">6</span></div>
+  <div class="row"><label>tilt</label><input id="tilt" type="range" min="0" max="0.8" step="0.05" value="0.25"><span class="val" id="tiltv">0.25</span></div>
+  <div class="row"><label>tilt dir °</label><input id="tiltd" type="range" min="0" max="355" step="5" value="300"><span class="val" id="tiltdv">300</span></div>
+  <div class="row"><label>continent</label><input id="cont" type="range" min="0" max="1" step="0.05" value="0.6"><span class="val" id="contv">0.6</span></div>
+  <div class="row"><label>plateau</label><input id="plat" type="range" min="0" max="1" step="0.05" value="0"><span class="val" id="platv">0</span></div>
   <div class="row"><label>preset</label>
     <select id="preset"><option value="alpine" selected>alpine</option><option value="mesa">mesa</option></select></div>
   <div class="row"><label>wind dir °</label><input id="wdir" type="range" min="0" max="355" step="5" value="20"><span class="val" id="wdirv">20</span></div>
@@ -118,6 +122,13 @@ const cfg = {
   thermal: DEFAULT_EROSION.thermal_rate,
   fillDepth: DEFAULT_BAKE.fillDepth,
   preset: 'alpine',
+  tilt: 0.25,           // fraction of amplitude the field drops toward the coast edge
+  tiltDir: 300,         // degrees, direction the land falls toward (uv space, +y = map +z)
+  continent: 0.6,
+  continentFreq: 0.8,
+  plateau: 0,
+  plateauStep: 44,
+  plateauSharp: 0.8,
   windDir: 20,
   windMul: 1,
   showWater: true,
@@ -141,6 +152,14 @@ function noiseParams(c) {
     ridge_mix: c.ridgeMix,
     warp_strength: c.warp,
     sea_level: c.seaLevel,
+    tilt: c.tilt,
+    tilt_dir_x: Math.cos((c.tiltDir * Math.PI) / 180),
+    tilt_dir_y: Math.sin((c.tiltDir * Math.PI) / 180),
+    continent: c.continent,
+    continent_freq: c.continentFreq,
+    plateau: c.plateau,
+    plateau_step: c.plateauStep,
+    plateau_sharp: c.plateauSharp,
   };
 }
 
@@ -562,12 +581,16 @@ function readUI() {
   cfg.thermal = Number($('therm').value);
   cfg.fillDepth = Number($('filld').value);
   cfg.preset = $('preset').value;
+  cfg.tilt = Number($('tilt').value);
+  cfg.tiltDir = Number($('tiltd').value);
+  cfg.continent = Number($('cont').value);
+  cfg.plateau = Number($('plat').value);
   cfg.windDir = Number($('wdir').value);
   cfg.windMul = Number($('wmul').value);
   cfg.showWater = $('showw').checked;
 }
 
-for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wdir', 'wmul']) {
+for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wdir', 'wmul', 'tilt', 'tiltd', 'cont', 'plat']) {
   $(id).addEventListener('input', () => { $(id + 'v').textContent = $(id).value; });
 }
 $('showw').addEventListener('change', () => { uShowWater.value = $('showw').checked ? 1 : 0; });
@@ -579,7 +602,11 @@ async function regenerate(overrides = {}) {
   $('go').disabled = true;
   readUI();
   Object.assign(cfg, overrides);
-  if (overrides.preset) $('preset').value = overrides.preset;
+  if (overrides.size && [...$('size').options].some((o) => Number(o.value) === overrides.size)) $('size').value = overrides.size;
+  if (overrides.preset) {
+    $('preset').value = overrides.preset;
+    if (overrides.plateau === undefined) applyPresetNoise(overrides.preset);
+  }
   uShowWater.value = cfg.showWater ? 1 : 0;
   log(`baking ${cfg.size}² …`);
   try {
@@ -613,6 +640,13 @@ async function regenerate(overrides = {}) {
   }
 }
 $('go').addEventListener('click', () => regenerate());
+// Presets carry base-shape defaults (plateau); picking one moves the sliders, which stay editable.
+function applyPresetNoise(name) {
+  const n = { plateau: 0, plateauStep: 44, plateauSharp: 0.8, ...(PRESETS[name]?.noise ?? {}) };
+  Object.assign(cfg, n);
+  $('plat').value = n.plateau; $('platv').textContent = n.plateau;
+}
+$('preset').addEventListener('change', () => applyPresetNoise($('preset').value));
 $('vrad').addEventListener('input', () => { $('vradv').textContent = $('vrad').value; });
 $('tsize').addEventListener('change', () => { detail.tileSize = Number($('tsize').value); updateDetail(); });
 $('dshow').addEventListener('change', () => { detail.enabled = $('dshow').checked; updateDetail(); });

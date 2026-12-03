@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T19:03:40.277Z",
+  "generatedAt": "2026-12-03T19:05:13.382Z",
   "kernels": {
     "base_height": {
       "entry": "main",
@@ -113,9 +113,65 @@
           "wgslType": "f32",
           "offset": 44,
           "size": 4
+        },
+        {
+          "name": "tilt",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 48,
+          "size": 4
+        },
+        {
+          "name": "tilt_dir_x",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 52,
+          "size": 4
+        },
+        {
+          "name": "tilt_dir_y",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 56,
+          "size": 4
+        },
+        {
+          "name": "continent",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 60,
+          "size": 4
+        },
+        {
+          "name": "continent_freq",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 64,
+          "size": 4
+        },
+        {
+          "name": "plateau",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 68,
+          "size": 4
+        },
+        {
+          "name": "plateau_step",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 72,
+          "size": 4
+        },
+        {
+          "name": "plateau_sharp",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 76,
+          "size": 4
         }
       ],
-      "paramsBytes": 48,
+      "paramsBytes": 80,
       "paramSet": null,
       "source": "kernels/base_height.wgsl"
     },

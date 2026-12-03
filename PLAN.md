@@ -90,7 +90,7 @@ at any of them.
   sparse detail cache.
 - Exit: demo lets you place a volume and see the layer appear inside it only.
 
-### CP5.5 — continent / tilt base mask `[~]`  ← now (D8)
+### CP5.5 — continent / tilt base mask `[x]` (2026-12-03, D8)
 - Large-scale drainage in the base: a continent/tilt mask so basins drain to a coast instead of
   filling into marsh; plateau/terrace shaping so caprock mesas are possible.
 

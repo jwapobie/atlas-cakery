@@ -256,3 +256,26 @@ volume → bit-identical to no-volume tile; inside → 80k texels changed; deter
 bakes), so colour patches look blocky up close. A detail-side material blend would fix it later.
 
 **Next** — continent/tilt base mask (D8).
+
+---
+
+## 2026-12-03 15:4x EST — CP5.5 started: continent / tilt base mask
+
+**Design** — all in `base_height` (still a pure per-texel function, so every level agrees):
+- Regional tilt: + amplitude · tilt · (0.5 − dot(uv − 0.5, dir)) so the whole field falls toward
+  one edge; most noise basins open up toward that coast.
+- Continent mask: very-low-frequency fbm scales the relief (lowlands keep 35% of it), giving
+  broad lowlands/uplands instead of uniform mountains.
+- Plateau: blend toward terraced height (step `plateau_step`, sharp risers). With the mesa preset's
+  thin hard strata this is what makes caprock mesas possible.
+- New params in BaseHeightParams, UI sliders, preset defaults (mesa gets plateau).
+
+**Done / verified** (`node web/test.js --big`, all green)
+- `base_height` gained tilt (+dir), continent mask (+freq), plateau (+step, sharpness). UI sliders
+  for tilt, tilt dir, continent, plateau; presets carry base-shape defaults (mesa: plateau 0.75,
+  44 m benches = 2 strata layers) and move the plateau slider when picked.
+- Alpine with tilt 0.25 / continent 0.6: long trunk rivers reaching the map edge instead of chains
+  of closed lakes. Mesa: terraced benches and sandstone tablelands.
+- Fill now converges faster (704 iterations at 1000² vs ~1000) because tilted basins are shallower.
+- 4000²: 9.54 s sim / 9.64 s with readback. Headroom on the M4 is down to ~0.5 s; run-to-run
+  spread is ~±0.3 s. If more work lands in the bake, the next lever is rgba16float flux.

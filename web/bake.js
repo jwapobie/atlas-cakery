@@ -49,11 +49,13 @@ export const PATH_MATERIAL = MATERIALS.findIndex((m) => m.name === 'gravel path'
 export const PRESETS = {
 	alpine: {
 		rockWeights: [0, 0.2, 0.1, 0.3, 0.4],
+		noise: { plateau: 0 },
 		erosion: { rain_rate: 0.002, wind_lift: 0.002, wind_abrasion: 0.001, strata_thickness: 60 },
 		bake: { warpAmp: 40, initialSoil: 0.4 },
 	},
 	mesa: {
 		rockWeights: [0, 0.35, 0.5, 0.15, 0],
+		noise: { plateau: 0.75, plateauStep: 44, plateauSharp: 0.8 },
 		erosion: { rain_rate: 0.0008, wind_lift: 0.02, wind_abrasion: 0.006, strata_thickness: 22, capacity: 1.4 },
 		bake: { warpAmp: 6, initialSoil: 0.3 },
 	},

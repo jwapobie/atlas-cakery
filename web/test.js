@@ -69,6 +69,14 @@ const ok = (cond, msg, extra = '') => {
   const calm = await bake({ size: 512, seed: 1337, erode: true, preset: 'mesa', windMul: 0 });
   ok(calm.stateHash !== mes.stateHash, 'wind: changes the result');
 
+  // ---- base shape (CP5.5): tilt/continent/plateau must change the terrain, and stay deterministic
+  const flat = await bake({ size: 256, seed: 1337, erode: false, tilt: 0, continent: 0, plateau: 0 });
+  const tilted = await bake({ size: 256, seed: 1337, erode: false, tilt: 0.4, continent: 0, plateau: 0 });
+  const plat = await bake({ size: 256, seed: 1337, erode: false, tilt: 0, continent: 0, plateau: 0.8 });
+  const plat2 = await bake({ size: 256, seed: 1337, erode: false, tilt: 0, continent: 0, plateau: 0.8 });
+  ok(flat.hash !== tilted.hash && flat.hash !== plat.hash, 'base: tilt and plateau change the terrain');
+  ok(plat.hash === plat2.hash, 'base: deterministic with plateau');
+
   // ---- realtime detail layers (CP5)
   const det = await page.evaluate(async () => {
     const tf = window.__tf;
