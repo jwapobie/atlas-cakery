@@ -16,9 +16,10 @@
 
 @group(0) @binding(1) var state_in: texture_2d<f32>;
 @group(0) @binding(2) var flux: texture_2d<f32>;
-@group(0) @binding(3) var ground: texture_2d<f32>;
-@group(0) @binding(4) var<storage, read> MATS: array<vec4<f32>>;
-@group(0) @binding(5) var state_out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(3) var flux_d: texture_2d<f32>; // diagonal pipes, PIPES8 only
+@group(0) @binding(4) var ground: texture_2d<f32>;
+@group(0) @binding(5) var<storage, read> MATS: array<vec4<f32>>;
+@group(0) @binding(6) var state_out: texture_storage_2d<rgba32float, write>;
 
 fn height_at(q: vec2<i32>, n: i32) -> f32 {
     return textureLoad(state_in, clamp_grid(q, n), 0).x;
@@ -32,12 +33,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let p = vec2<i32>(gid.xy);
     let n = i32(P.size);
     let s = textureLoad(state_in, p, 0);
-    let f = textureLoad(flux, p, 0);
 
     let area = P.cell * P.cell;
-    let outflow = f.x + f.y + f.z + f.w;
-    let w1 = max(s.y + P.dt * (inflow(flux, p, n) - outflow) / area, 0.0);
-    let flow = net_flow(flux, p, n);
+    let w1 = max(s.y + P.dt * (inflow(flux, flux_d, p, n) - outflow(flux, flux_d, p)) / area, 0.0);
+    let flow = net_flow(flux, flux_d, p, n);
     let q = length(flow) / P.cell;
 
     // Steepest-descent (upwind) slope over 8 neighbours, not a central difference: central

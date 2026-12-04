@@ -335,3 +335,10 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
 - Fixed along the way: diagonal streaks from cell-centred projection; banding and doubled wet area from friction on the full flux; hillslope rilling from ungated S_f; +3.7 s from the scattered face sampler, fixed by precomputing faces in advect into rgba16float.
 - Result at 4000²: clear meanders. They only appear with momentum on the coarse level. Cost about +0.6–1.0 s; machine noise is about ±0.4 s (classic measured 9.35–10.1 s), so the bake is over budget at ~10–11 s.
 - Verified: test.js 42/42. New checks: momentum finite, deterministic, changes the result; 0 = classic exactly.
+
+## 2026-12-04 — CP5.10b: 8-direction pipes fix momentum's right angles (verified)
+- jwap: a longer bake is fine. He saw a strong x/y lock with right-angle bends in the momentum shot.
+- Cause: 4 pipes make diagonal rivers an x/y staircase, and momentum lengthens each leg. New metric: mean |sin 2θ| of the water-surface flow direction on channels (isotropic 0.637). At 4000²: classic 0.595, 4-pipe momentum 0.564.
+- Fix: 8-direction pipes (second flux texture, isotropic 0.8/0.2 stencil) plus D∞ momentum splitting. At 4000²: 0.644 with momentum, 0.637 without. Rivers bend smoothly and networks branch diagonally.
+- UI default is now momentum 1 + 8 pipes. 4000²: 13.5 s biome map, 9.7 s alpine (--big). Classic path unchanged (tested).
+- Verified: test.js all green incl. --big. New: isotropy beats classic; classic hash stable across momentum runs.

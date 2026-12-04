@@ -193,6 +193,7 @@ export const DEFAULT_BAKE = {
 	fillCheck: 64, // iterations between convergence checks
 	chunkSteps: 50, // steps per submit
 	windEvery: 8, // hydraulic steps per wind step
+	pipes8: false, // 8-direction pipes (axis + diagonal): isotropic flow, ~2x flux bandwidth
 	momentumLevels: 3, // momentum only on the finest N levels (coarse levels cannot resolve channels anyway)
 	moistEvery: 8, // finest-level steps per moisture sample (vegetation); 12 samples over the last level
 	initialSoil: 1.0, // m of loose material everywhere at the start
@@ -396,6 +397,11 @@ export class Baker {
 			const base = this.baseHeight(n, noise, mats);
 			const S = [this.tex(`state${li}a`, n, 'rgba32float'), this.tex(`state${li}b`, n, 'rgba32float')];
 			const F = [this.tex(`flux${li}a`, n, 'rgba32float'), this.tex(`flux${li}b`, n, 'rgba32float')];
+			// Diagonal pipes: real textures with pipes8, else two distinct 1x1 placeholders (a texture
+			// cannot be sampled and storage-written in one dispatch, even if unused).
+			const FD = B.pipes8
+				? [this.tex(`fluxd${li}a`, n, 'rgba32float'), this.tex(`fluxd${li}b`, n, 'rgba32float')]
+				: [this.tex('fluxd stub a', 1, 'rgba32float'), this.tex('fluxd stub b', 1, 'rgba32float')];
 			const lift = this.tex(`lift${li}`, n, 'rg32float');
 			const vel = this.tex(`vel${li}`, n, 'rgba16float'); // cell velocity, written by advect, read by flux (momentum)
 			if (ground) ground.destroy();
@@ -446,7 +452,7 @@ export class Baker {
 			if (moistSamples) moist = [this.tex('moist a', n, 'rg32float'), this.tex('moist b', n, 'rg32float')];
 			let mc = 0; // current moist parity
 			const ep = this.params('erode_flux', {
-				size: n, seed: noise.seed, flags: 0, rock_count: mats.rockCount, cell, dt, ...E, creep, ...mats.bp,
+				size: n, seed: noise.seed, flags: B.pipes8 ? 2 : 0, rock_count: mats.rockCount, cell, dt, ...E, creep, ...mats.bp,
 				moist_norm: moistSamples ? 1 / moistSamples : 0,
 				...(li < levels.length - B.momentumLevels ? { momentum: 0, manning: 0 } : {}),
 				snow_material: cfg.snow === false ? 0 : Math.max(0, (cfg.materials ?? MATERIALS).findIndex((m) => m.name === 'snow')),
@@ -458,9 +464,9 @@ export class Baker {
 			// Wind step: two passes, one state write, so it flips the state parity `a`.
 			// Bind groups for both state parities a and both flux parities b (F[b] -> F[1-b]).
 			const hyd = [0, 1].map((a) => [0, 1].map((b) => ({
-				flux: this.bind('erode_flux', [ep, S[a], F[b], vel, F[1 - b]]),
-				water: this.bind('erode_water', [ep, S[a], F[1 - b], ground, matsBuf, S[1 - a]]),
-				advect: this.bind('erode_advect', [ep, S[1 - a], F[1 - b], ground, matsBuf, S[a], vel]),
+				flux: this.bind('erode_flux', [ep, S[a], F[b], FD[b], vel, F[1 - b], FD[1 - b]]),
+				water: this.bind('erode_water', [ep, S[a], F[1 - b], FD[1 - b], ground, matsBuf, S[1 - a]]),
+				advect: this.bind('erode_advect', [ep, S[1 - a], F[1 - b], FD[1 - b], ground, matsBuf, S[a], vel]),
 			})));
 			const wind = [0, 1].map((a) => ({
 				lift: this.bind('wind_lift', [ep, S[a], ground, matsBuf, lift]),
@@ -486,7 +492,7 @@ export class Baker {
 					}
 					if (moistSamples && (s + c + 1) % B.moistEvery === 0) {
 						// State S[a], flux F[b] are the current ones after this step.
-						this.dispatch(pass, 'moist_accum', this.bind('moist_accum', [ep, S[a], F[b], moist[mc], moist[1 - mc]]), n);
+						this.dispatch(pass, 'moist_accum', this.bind('moist_accum', [ep, S[a], F[b], FD[b], moist[mc], moist[1 - mc]]), n);
 						mc = 1 - mc;
 					}
 				}
@@ -500,6 +506,8 @@ export class Baker {
 			if (moist) { moist[1 - mc].destroy(); moist = moist[mc]; }
 			F[0].destroy();
 			F[1].destroy();
+			FD[0].destroy();
+			FD[1].destroy();
 			S[1 - a].destroy();
 			lift.destroy();
 			vel.destroy();

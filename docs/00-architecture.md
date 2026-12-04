@@ -172,7 +172,19 @@ Lessons from tuning (each one was a visible artifact):
   noise with ~1/3-cell features. The shared km-scale base noise is too coarse for 667 m cells.
 - 4000²: biome grid 9.36–9.50 s, alpine 9.17 s sim.
 
-## Water momentum (spike) — CP5.10
+## 8-direction pipes — CP5.10b
+
+- Optional second flux texture holding the diagonal pipes (UL, UR, DL, DR), enabled by `flags`
+  bit 2 (`PIPES8`). Gravity conductance is 0.8 axis / 0.2 diagonal: the isotropic 9-point Laplacian
+  (4:1), scaled to keep the total. Velocity sums f·d with unnormalised d, because diagonal water
+  travels √2·l.
+- Momentum now advects the cell velocity vector (bilinear at the backtrace) and splits v·h·l
+  exactly between the two bracketing pipes, D∞ style: 45° sectors with 8 pipes, 90° with 4.
+- Without diagonals, momentum stretched the 4-pipe staircase into right-angle bends (isotropy
+  0.564 at 4000², vs 0.595 classic).
+- Cost: ~2× flux bandwidth. Biome map 4000²: ~13.5 s vs ~10 s classic.
+
+## Water momentum (spike) — CP5.10 (superseded in part by CP5.10b)
 
 - `erode_advect` writes (net flux through its +x face, through its +y face, cell velocity) to an
   `rgba16float` texture. It already loads the neighbour fluxes for `net_flow`, so this costs no

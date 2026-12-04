@@ -400,14 +400,29 @@
         {
           "binding": 3,
           "kind": "texture",
-          "name": "vel",
+          "name": "flux_in_d",
           "sampleType": "unfilterable-float",
           "dimension": "2d"
         },
         {
           "binding": 4,
+          "kind": "texture",
+          "name": "vel",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 5,
           "kind": "storage_texture",
           "name": "flux_out",
+          "format": "rgba32float",
+          "access": "write",
+          "dimension": "2d"
+        },
+        {
+          "binding": 6,
+          "kind": "storage_texture",
+          "name": "flux_out_d",
           "format": "rgba32float",
           "access": "write",
           "dimension": "2d"
@@ -452,18 +467,25 @@
         {
           "binding": 3,
           "kind": "texture",
-          "name": "ground",
+          "name": "flux_d",
           "sampleType": "unfilterable-float",
           "dimension": "2d"
         },
         {
           "binding": 4,
+          "kind": "texture",
+          "name": "ground",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 5,
           "kind": "storage_buffer",
           "name": "MATS",
           "access": "read"
         },
         {
-          "binding": 5,
+          "binding": 6,
           "kind": "storage_texture",
           "name": "state_out",
           "format": "rgba32float",
@@ -510,18 +532,25 @@
         {
           "binding": 3,
           "kind": "texture",
-          "name": "ground",
+          "name": "flux_d",
           "sampleType": "unfilterable-float",
           "dimension": "2d"
         },
         {
           "binding": 4,
+          "kind": "texture",
+          "name": "ground",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 5,
           "kind": "storage_buffer",
           "name": "MATS",
           "access": "read"
         },
         {
-          "binding": 5,
+          "binding": 6,
           "kind": "storage_texture",
           "name": "state_out",
           "format": "rgba32float",
@@ -529,7 +558,7 @@
           "dimension": "2d"
         },
         {
-          "binding": 6,
+          "binding": 7,
           "kind": "storage_texture",
           "name": "vel_out",
           "format": "rgba16float",
@@ -672,12 +701,19 @@
         {
           "binding": 3,
           "kind": "texture",
-          "name": "moist_in",
+          "name": "flux_d",
           "sampleType": "unfilterable-float",
           "dimension": "2d"
         },
         {
           "binding": 4,
+          "kind": "texture",
+          "name": "moist_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 5,
           "kind": "storage_texture",
           "name": "moist_out",
           "format": "rg32float",

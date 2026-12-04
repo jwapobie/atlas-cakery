@@ -63,7 +63,8 @@
   <div class="row"><label>sim steps ×</label><input id="stepx" type="range" min="0.25" max="4" step="0.25" value="1"><span class="val" id="stepxv">1</span></div>
   <div class="row"><label>rain</label><input id="rain" type="range" min="0.0005" max="0.008" step="0.0005" value="0.002"><span class="val" id="rainv">0.002</span></div>
   <div class="row"><label>capacity ×</label><input id="cap" type="range" min="0.1" max="3" step="0.1" value="1"><span class="val" id="capv">1</span></div>
-  <div class="row"><label>momentum</label><input id="mom" type="range" min="0" max="1" step="0.05" value="0"><span class="val" id="momv">0</span></div>
+  <div class="row"><label>momentum</label><input id="mom" type="range" min="0" max="1" step="0.05" value="1"><span class="val" id="momv">1</span></div>
+  <div class="row"><label>8-dir pipes</label><input id="p8" type="checkbox" checked><span class="val"></span></div>
   <div class="row"><label>bed friction n</label><input id="mann" type="range" min="0" max="0.08" step="0.005" value="0.03"><span class="val" id="mannv">0.03</span></div>
   <div class="row"><label>thermal</label><input id="therm" type="range" min="0" max="1" step="0.05" value="0.5"><span class="val" id="thermv">0.5</span></div>
   <div class="row"><label>pit fill m</label><input id="filld" type="range" min="0" max="60" step="1" value="15"><span class="val" id="filldv">15</span></div>
@@ -139,7 +140,8 @@ const cfg = {
   biomeEdge: DEFAULT_BIOMES.edge, // height seam width, fraction of a cell (materials stay hard)
   showBiomes: false,
   snow: true,
-  momentum: 0,          // 0 = classic pipes, 1 = full momentum advection
+  momentum: 1,          // 0 = classic pipes, 1 = full momentum advection
+  pipes8: true,        // diagonal pipes too
   manning: 0.03,        // bed friction n, used when momentum > 0
   snowLine: DEFAULT_EROSION.snow_line, // m at rain multiplier 1
   vegetation: true,     // post-sim grass / forest floor from the biome's rules
@@ -226,7 +228,7 @@ async function bake(c) {
       snow: c.snow,
       keepMoist: !!c.keepMoist,
       biomes: biomesOf(c),
-      bake: { steps, levels: c.levels ?? DEFAULT_BAKE.levels, fillDepth: c.fillDepth, ...pre.bake, ...(c.bakeX ?? {}) },
+      bake: { steps, levels: c.levels ?? DEFAULT_BAKE.levels, fillDepth: c.fillDepth, pipes8: !!c.pipes8, ...pre.bake, ...(c.bakeX ?? {}) },
       erosion: {
         ...pe,
         rain_rate: pe.rain_rate * (c.rain / DEFAULT_EROSION.rain_rate),
@@ -680,6 +682,7 @@ function readUI() {
   cfg.vegetation = $('veg').checked;
   cfg.snow = $('snow').checked;
   cfg.momentum = Number($('mom').value);
+  cfg.pipes8 = $('p8').checked;
   cfg.manning = Number($('mann').value);
   cfg.snowLine = Number($('snowl').value);
   cfg.biomeEdge = Number($('bedge').value);
@@ -710,6 +713,7 @@ async function regenerate(overrides = {}) {
     if (overrides.plateau === undefined) applyPresetNoise(overrides.preset);
   }
   for (const [k, id] of [['momentum', 'mom'], ['manning', 'mann']]) if (overrides[k] !== undefined) { $(id).value = overrides[k]; $(id + 'v').textContent = overrides[k]; }
+  if (overrides.pipes8 !== undefined) $('p8').checked = overrides.pipes8;
   if (overrides.snow !== undefined) $('snow').checked = overrides.snow;
   if (overrides.snowLine !== undefined) { $('snowl').value = overrides.snowLine; $('snowlv').textContent = overrides.snowLine; }
   if (overrides.vegetation !== undefined) $('veg').checked = overrides.vegetation;
@@ -771,6 +775,7 @@ const TIPS = {
  "snow": "Post-sim snow on high ground: above the snowline and below ~50° slope. Overrides rock and vegetation. Visual only; does not change the erosion.",
  "snowl": "Snowline in metres for average moisture. Wetter biomes (more rain) push it down ~250 m per +1 rain multiplier, north-facing slopes another ~80 m, so wet mountains whiten lower than dry ones.",
  "mom": "Water momentum. 0 = classic virtual pipes: each pipe keeps its own flow, so water turns corners instantly. 1 = flow is carried downstream with the water (semi-Lagrangian), so it overshoots bends, hits outer banks and scours below drops.",
+ "p8": "8-direction pipes: water also flows diagonally (isotropic 4:1 axis:diagonal stencil). Removes the x/y staircase that momentum otherwise stretches into right-angle bends. Roughly doubles flux bandwidth.",
  "mann": "Manning bed friction n, used when momentum > 0 (~0.03 for a natural channel, higher = rougher). Slows thin fast sheets more than deep channels. Erosion then uses the friction slope too, so water moving faster than the local slope explains digs harder.",
  "bshow": "Tint the map by biome: mountains white, mesa orange, forest green, plains yellow.",
  "wdir": "Direction the wind blows toward, in degrees.",
@@ -792,7 +797,7 @@ const TIPS = {
  "tsize": "Size of the full-density detail tile shown around the last placement.",
  "dshow": "Show the full-density detail tile.",
  "clearv": "Remove every volume and clear the layer mask.",
- "go": "Run the bake with the current settings (~9 s at 4000²)."
+ "go": "Run the bake with the current settings (~13.5 s at 4000² with 8-dir pipes + momentum, ~10 s classic)."
 };
 for (const [id, tip] of Object.entries(TIPS)) {
   const el = $(id);

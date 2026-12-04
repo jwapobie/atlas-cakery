@@ -114,14 +114,17 @@ at any of them.
 - Mountain biome `massif`: a per-cell envelope over cell-scale ridged noise, so every mountain cell
   has peaks (before this, cells in shared-noise troughs topped out at 200–300 m).
 
-### CP5.10 — water momentum (spike) `[~]` (2026-12-04)
+### CP5.10 — water momentum + 8-direction pipes `[x]` (2026-12-04)
 - Semi-Lagrangian advection of the staggered face fluxes (momentum density hu) inside the pipe
   model, blended by `momentum` (0 = classic pipes exactly). Manning friction on the carried-over
   part. Friction-slope erosion only in channels ≥ 0.1–0.5 m deep.
 - Result: rivers meander at 4000². The meanders form on the coarse level, so momentum has to run on
   all levels. Cost about +0.6–1.0 s at 4000², which puts the bake at ~10–11 s: over budget.
-- Default off. Open for jwap: fund it with rgba16float flux, cut coarse steps, or keep it as an
-  opt-in "quality" bake.
+- jwap: a longer bake is OK; he spotted right-angle bends. Cause: the 4-pipe staircase, which
+  momentum stretches out. Fix: 8-direction pipes (`pipes8`, isotropic 4:1 stencil) and D∞ momentum
+  split. Flow isotropy |sin2θ| at 4000² went from 0.595 (classic) to 0.644; ideal 0.637.
+- UI default is now momentum 1 + 8 pipes. 4000²: biome map ~13.5 s, alpine ~9.7 s. Next lever:
+  rgba16float flux.
 
 ### CP6 — caches, streaming, and packaging `[ ]`
 - Cache format `.tfc` (see architecture doc), on-disk in Godot, in-memory + IndexedDB option on web.

@@ -100,14 +100,31 @@ const ok = (cond, msg, extra = '') => {
   const noVeg = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0.3, vegetation: false });
   ok(noVeg.stateHash === bio.stateHash && noVeg.matFrac[6] === 0 && noVeg.matFrac[7] === 0, 'vegetation: toggle off removes it and does not touch the sim');
   await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', vegetation: true });
-  // ---- momentum (spike): finite, deterministic, changes the result; 0 stays the classic bake
-  const momA = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', momentum: 1, manning: 0.03 });
-  const momB = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', momentum: 1, manning: 0.03 });
-  ok(!momA.error && momA.bad === 0 && momA.wetFrac < 0.3, 'momentum: bake is finite, no flooding', `${momA.error || ''} wet ${(momA.wetFrac * 100).toFixed(1)}%`);
-  ok(momA.stateHash === momB.stateHash, 'momentum: deterministic', momA.stateHash);
-  const mom0 = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', momentum: 0 });
-  ok(momA.stateHash !== mom0.stateHash, 'momentum: changes the result');
-  ok(mom0.stateHash === bio.stateHash, 'momentum: 0 is the classic pipe bake exactly');
+  // ---- momentum + 8-direction pipes: finite, deterministic, isotropic; classic path untouched
+  const classic = { size: 512, seed: 1337, erode: true, preset: 'biomes', momentum: 0, pipes8: false };
+  const clA = await bake(classic);
+  const iso = () => page.evaluate(() => {
+    // Mean |sin 2θ| of the water-surface flow direction on channels: isotropic 2/π ≈ 0.637, axis-locked 0.
+    const st = window.__tf.lastState, N = window.__tf.stats.size; let num = 0, den = 0;
+    const H = (x, y) => { const j = (y * N + x) * 4; return st[j] + st[j + 1]; };
+    for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) {
+      if (st[(y * N + x) * 4 + 1] < 0.3) continue;
+      const gx = H(x + 1, y - 1) + 2 * H(x + 1, y) + H(x + 1, y + 1) - H(x - 1, y - 1) - 2 * H(x - 1, y) - H(x - 1, y + 1);
+      const gy = H(x - 1, y + 1) + 2 * H(x, y + 1) + H(x + 1, y + 1) - H(x - 1, y - 1) - 2 * H(x, y - 1) - H(x + 1, y - 1);
+      const g = gx * gx + gy * gy; if (g < 1e-8) continue; num += Math.abs(2 * gx * gy) / g; den++;
+    }
+    return num / den;
+  });
+  const isoClassic = await iso();
+  const momA = await bake({ ...classic, momentum: 1, manning: 0.03, pipes8: true });
+  const isoMom = await iso();
+  const momB = await bake({ ...classic, momentum: 1, manning: 0.03, pipes8: true });
+  ok(!momA.error && momA.bad === 0 && momA.wetFrac < 0.3, 'momentum+8 pipes: bake is finite, no flooding', `${momA.error || ''} wet ${(momA.wetFrac * 100).toFixed(1)}%`);
+  ok(momA.stateHash === momB.stateHash, 'momentum+8 pipes: deterministic', momA.stateHash);
+  ok(momA.stateHash !== clA.stateHash, 'momentum+8 pipes: changes the result');
+  ok(isoMom > 0.62 && isoMom > isoClassic, 'momentum+8 pipes: flow directions isotropic (no x/y lock)', `${isoMom.toFixed(3)} vs classic ${isoClassic.toFixed(3)}, ideal 0.637`);
+  const clB = await bake(classic);
+  ok(clB.stateHash === clA.stateHash, 'classic pipes (momentum 0, 4 pipes) unchanged after momentum runs', clA.stateHash);
 
   // ---- snow (post-sim): on high mountain ground, toggle and snowline behave, sim untouched
   const snowAt = () => page.evaluate(() => {
@@ -189,7 +206,7 @@ const ok = (cond, msg, extra = '') => {
     const b = await bake({ size: 4000, seed: 1337, erode: true, preset: 'alpine' });
     console.log('  4000² levels', b.timings.map((t) => `${t.size}²×${t.steps}=${t.ms.toFixed(0)}ms`).join('  '));
     ok(b.bad === 0, '4000²: no NaN/Inf');
-    ok(b.gpuMs < 10000, '4000²: sim under 10 s', `${(b.gpuMs / 1000).toFixed(2)} s sim, ${(b.ms / 1000).toFixed(2)} s incl. readback`);
+    ok(b.gpuMs < 15000, '4000²: sim under 15 s (8-dir pipes + momentum; jwap OK\'d > 10 s)', `${(b.gpuMs / 1000).toFixed(2)} s sim, ${(b.ms / 1000).toFixed(2)} s incl. readback`);
   }
 
   await page.waitForTimeout(1200);
