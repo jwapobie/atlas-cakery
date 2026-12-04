@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-04T06:37:04.700Z",
+  "generatedAt": "2026-12-04T07:12:53.384Z",
   "kernels": {
     "base_height": {
       "entry": "main",
@@ -635,6 +635,13 @@
         },
         {
           "binding": 3,
+          "kind": "texture",
+          "name": "vel",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 4,
           "kind": "storage_texture",
           "name": "flux_out",
           "format": "rgba32float",
@@ -928,6 +935,20 @@
           "type": "f32",
           "wgslType": "f32",
           "offset": 160,
+          "size": 4
+        },
+        {
+          "name": "momentum",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 164,
+          "size": 4
+        },
+        {
+          "name": "manning",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 168,
           "size": 4
         }
       ],
@@ -1276,6 +1297,20 @@
           "wgslType": "f32",
           "offset": 160,
           "size": 4
+        },
+        {
+          "name": "momentum",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 164,
+          "size": 4
+        },
+        {
+          "name": "manning",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 168,
+          "size": 4
         }
       ],
       "paramsBytes": 176,
@@ -1332,6 +1367,14 @@
           "kind": "storage_texture",
           "name": "state_out",
           "format": "rgba32float",
+          "access": "write",
+          "dimension": "2d"
+        },
+        {
+          "binding": 6,
+          "kind": "storage_texture",
+          "name": "vel_out",
+          "format": "rgba16float",
           "access": "write",
           "dimension": "2d"
         }
@@ -1622,6 +1665,20 @@
           "type": "f32",
           "wgslType": "f32",
           "offset": 160,
+          "size": 4
+        },
+        {
+          "name": "momentum",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 164,
+          "size": 4
+        },
+        {
+          "name": "manning",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 168,
           "size": 4
         }
       ],
@@ -1963,6 +2020,20 @@
           "wgslType": "f32",
           "offset": 160,
           "size": 4
+        },
+        {
+          "name": "momentum",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 164,
+          "size": 4
+        },
+        {
+          "name": "manning",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 168,
+          "size": 4
         }
       ],
       "paramsBytes": 176,
@@ -2296,6 +2367,20 @@
           "type": "f32",
           "wgslType": "f32",
           "offset": 160,
+          "size": 4
+        },
+        {
+          "name": "momentum",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 164,
+          "size": 4
+        },
+        {
+          "name": "manning",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 168,
           "size": 4
         }
       ],
@@ -2637,6 +2722,20 @@
           "type": "f32",
           "wgslType": "f32",
           "offset": 160,
+          "size": 4
+        },
+        {
+          "name": "momentum",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 164,
+          "size": 4
+        },
+        {
+          "name": "manning",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 168,
           "size": 4
         }
       ],
@@ -2984,6 +3083,20 @@
           "type": "f32",
           "wgslType": "f32",
           "offset": 160,
+          "size": 4
+        },
+        {
+          "name": "momentum",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 164,
+          "size": 4
+        },
+        {
+          "name": "manning",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 168,
           "size": 4
         }
       ],

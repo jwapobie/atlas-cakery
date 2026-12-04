@@ -329,3 +329,9 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
 - The default 850 m snowline gave 0.4% snow. Cause: mountain cells had no reliable mountains, because the shared base noise is km-scale and peaks fell to 200–300 m in its troughs.
 - Massif attempt 1 (an additive dome) made smooth sand cones with bullseye strata. Attempt 2: an envelope over cell-scale ridged noise gives rugged peaks. Snowline default is now 600 m; snow covers 15–35% of mountain area depending on seed.
 - Verified: test.js 38/38. New checks: snow mostly on mountains (88%, the rest on high wet forest); mesas bare; higher line means less snow; toggle off leaves the sim unchanged. 4000²: 9.36–9.50 s biome, 9.17 s alpine.
+
+## 2026-12-04 — CP5.10: water momentum spike (verified, default off)
+- jwap asked whether the pipes can represent momentum. Spike: advect the staggered face fluxes semi-Lagrangian inside the pipe model (`momentum` 0..1), with Manning friction and channel-gated friction-slope erosion.
+- Fixed along the way: diagonal streaks from cell-centred projection; banding and doubled wet area from friction on the full flux; hillslope rilling from ungated S_f; +3.7 s from the scattered face sampler, fixed by precomputing faces in advect into rgba16float.
+- Result at 4000²: clear meanders. They only appear with momentum on the coarse level. Cost about +0.6–1.0 s; machine noise is about ±0.4 s (classic measured 9.35–10.1 s), so the bake is over budget at ~10–11 s.
+- Verified: test.js 42/42. New checks: momentum finite, deterministic, changes the result; 0 = classic exactly.

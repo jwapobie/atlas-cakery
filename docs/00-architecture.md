@@ -172,6 +172,22 @@ Lessons from tuning (each one was a visible artifact):
   noise with ~1/3-cell features. The shared km-scale base noise is too coarse for 667 m cells.
 - 4000²: biome grid 9.36–9.50 s, alpine 9.17 s sim.
 
+## Water momentum (spike) — CP5.10
+
+- `erode_advect` writes (net flux through its +x face, through its +y face, cell velocity) to an
+  `rgba16float` texture. It already loads the neighbour fluxes for `net_flow`, so this costs no
+  extra reads.
+- `erode_flux`: f_prev ← mix(f_prev, f_adv, momentum). f_adv takes each face's net flux, traced back
+  by dt with the cell velocity (≤ 1 texel) and sampled bilinearly on the face grid of the same
+  orientation; each pipe takes the outgoing sign. Manning friction divides the carried-over part
+  only: 1 + dt·g·n²·|v|/h^(4/3).
+- `erode_water`: with momentum and n > 0, slope term = max(sinθ, S_f · smoothstep(0.1, 0.5 m, h)).
+- Dead ends we hit: (1) projecting a cell-centred velocity onto the pipes made diagonal streaks.
+  (2) Friction on the whole new flux stalled thin films into bands, wet area 14% → 27%. (3) Ungated
+  friction-slope erosion rilled every hillslope, because pipe sheet velocities are not
+  Manning-limited. (4) The first face sampler did 38 scattered 16-byte loads/texel/step: +3.7 s.
+- `momentumLevels` exists, but meanders only form when the coarse level runs momentum.
+
 ## Params: no push constants
 
 Every kernel takes one `var<uniform> P` at `@group(0) @binding(0)`, flat scalars only (no nested

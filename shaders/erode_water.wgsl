@@ -63,7 +63,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let gx = drop;
     let gy = 0.0;
     let g2 = gx * gx + gy * gy;
-    let sin_slope = sqrt(g2 / (1.0 + g2));
+    var sin_slope = sqrt(g2 / (1.0 + g2));
+    if (P.momentum > 0.0 && P.manning > 0.0) {
+        // Friction slope S_f = n^2 |v|^2 / h^(4/3): the energy the flow actually loses to the bed.
+        // Equal to the bed slope in uniform flow; larger where momentum drives water faster than the
+        // local slope would (outer banks, below drops), which is where it should dig harder.
+        let h = max(w1, 0.05);
+        let v = min(length(flow) / (P.cell * h), P.max_speed);
+        let sf = P.manning * P.manning * v * v / pow(h, 4.0 / 3.0);
+        // Channels only: pipe sheet flow is not Manning-limited, so thin sheets report huge S_f and
+        // would rill every hillslope. Fade in between 0.1 and 0.5 m of water.
+        sin_slope = max(sin_slope, min(sf, 1.0) * smoothstep(0.1, 0.5, w1));
+    }
 
     let cap = P.capacity * max(sin_slope, P.min_slope) * pow(q, P.flow_exp);
 

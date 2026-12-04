@@ -34,6 +34,8 @@ export const DEFAULT_EROSION = {
 	snow_moist: 250,
 	snow_slope: 1.2, // tan (~50°): steeper faces shed snow
 	snow_aspect: 80,
+	momentum: 0, // 0 = classic pipes; 1 = flux carried along the flow (semi-Lagrangian momentum)
+	manning: 0, // Manning n bed friction (s/m^(1/3)); also turns on friction-slope erosion with momentum
 	q_ref: 4, // m²/s: mean discharge that counts as fully wet (river); wetness ramps from q_ref/4. Sheet flow is ~0.2
 };
 
@@ -191,6 +193,7 @@ export const DEFAULT_BAKE = {
 	fillCheck: 64, // iterations between convergence checks
 	chunkSteps: 50, // steps per submit
 	windEvery: 8, // hydraulic steps per wind step
+	momentumLevels: 3, // momentum only on the finest N levels (coarse levels cannot resolve channels anyway)
 	moistEvery: 8, // finest-level steps per moisture sample (vegetation); 12 samples over the last level
 	initialSoil: 1.0, // m of loose material everywhere at the start
 	warpAmp: 25, // m of strata bending
@@ -394,6 +397,7 @@ export class Baker {
 			const S = [this.tex(`state${li}a`, n, 'rgba32float'), this.tex(`state${li}b`, n, 'rgba32float')];
 			const F = [this.tex(`flux${li}a`, n, 'rgba32float'), this.tex(`flux${li}b`, n, 'rgba32float')];
 			const lift = this.tex(`lift${li}`, n, 'rg32float');
+			const vel = this.tex(`vel${li}`, n, 'rgba16float'); // cell velocity, written by advect, read by flux (momentum)
 			if (ground) ground.destroy();
 			ground = this.tex(`ground${li}`, n, 'rg32float');
 
@@ -444,6 +448,7 @@ export class Baker {
 			const ep = this.params('erode_flux', {
 				size: n, seed: noise.seed, flags: 0, rock_count: mats.rockCount, cell, dt, ...E, creep, ...mats.bp,
 				moist_norm: moistSamples ? 1 / moistSamples : 0,
+				...(li < levels.length - B.momentumLevels ? { momentum: 0, manning: 0 } : {}),
 				snow_material: cfg.snow === false ? 0 : Math.max(0, (cfg.materials ?? MATERIALS).findIndex((m) => m.name === 'snow')),
 				wind_dir_x: Math.cos(windAng), wind_dir_y: Math.sin(windAng),
 			});
@@ -453,9 +458,9 @@ export class Baker {
 			// Wind step: two passes, one state write, so it flips the state parity `a`.
 			// Bind groups for both state parities a and both flux parities b (F[b] -> F[1-b]).
 			const hyd = [0, 1].map((a) => [0, 1].map((b) => ({
-				flux: this.bind('erode_flux', [ep, S[a], F[b], F[1 - b]]),
+				flux: this.bind('erode_flux', [ep, S[a], F[b], vel, F[1 - b]]),
 				water: this.bind('erode_water', [ep, S[a], F[1 - b], ground, matsBuf, S[1 - a]]),
-				advect: this.bind('erode_advect', [ep, S[1 - a], F[1 - b], ground, matsBuf, S[a]]),
+				advect: this.bind('erode_advect', [ep, S[1 - a], F[1 - b], ground, matsBuf, S[a], vel]),
 			})));
 			const wind = [0, 1].map((a) => ({
 				lift: this.bind('wind_lift', [ep, S[a], ground, matsBuf, lift]),
@@ -497,6 +502,7 @@ export class Baker {
 			F[1].destroy();
 			S[1 - a].destroy();
 			lift.destroy();
+			vel.destroy();
 			timings.push({ size: n, steps: steps[li], windSteps, cell, dt, creep, ms: performance.now() - tl });
 			prev = { base, state: S[a], size: n };
 		}

@@ -63,6 +63,8 @@
   <div class="row"><label>sim steps ×</label><input id="stepx" type="range" min="0.25" max="4" step="0.25" value="1"><span class="val" id="stepxv">1</span></div>
   <div class="row"><label>rain</label><input id="rain" type="range" min="0.0005" max="0.008" step="0.0005" value="0.002"><span class="val" id="rainv">0.002</span></div>
   <div class="row"><label>capacity ×</label><input id="cap" type="range" min="0.1" max="3" step="0.1" value="1"><span class="val" id="capv">1</span></div>
+  <div class="row"><label>momentum</label><input id="mom" type="range" min="0" max="1" step="0.05" value="0"><span class="val" id="momv">0</span></div>
+  <div class="row"><label>bed friction n</label><input id="mann" type="range" min="0" max="0.08" step="0.005" value="0.03"><span class="val" id="mannv">0.03</span></div>
   <div class="row"><label>thermal</label><input id="therm" type="range" min="0" max="1" step="0.05" value="0.5"><span class="val" id="thermv">0.5</span></div>
   <div class="row"><label>pit fill m</label><input id="filld" type="range" min="0" max="60" step="1" value="15"><span class="val" id="filldv">15</span></div>
   <div class="row"><label>vegetation</label><input id="veg" type="checkbox" checked><span class="val"></span></div>
@@ -137,6 +139,8 @@ const cfg = {
   biomeEdge: DEFAULT_BIOMES.edge, // height seam width, fraction of a cell (materials stay hard)
   showBiomes: false,
   snow: true,
+  momentum: 0,          // 0 = classic pipes, 1 = full momentum advection
+  manning: 0.03,        // bed friction n, used when momentum > 0
   snowLine: DEFAULT_EROSION.snow_line, // m at rain multiplier 1
   vegetation: true,     // post-sim grass / forest floor from the biome's rules
   tilt: 0.25,           // fraction of amplitude the field drops toward the coast edge
@@ -230,6 +234,8 @@ async function bake(c) {
         thermal_rate: c.thermal,
         wind_angle_deg: c.windDir,
         snow_line: c.snowLine,
+        momentum: c.momentum,
+        manning: c.momentum > 0 ? c.manning : 0, // friction only with momentum, so momentum 0 = the classic bake exactly
         wind_lift: pe.wind_lift * c.windMul,
         wind_abrasion: pe.wind_abrasion * c.windMul,
         ...(c.erosionX ?? {}),
@@ -673,6 +679,8 @@ function readUI() {
   cfg.biomeGrid = Number($('bgrid').value);
   cfg.vegetation = $('veg').checked;
   cfg.snow = $('snow').checked;
+  cfg.momentum = Number($('mom').value);
+  cfg.manning = Number($('mann').value);
   cfg.snowLine = Number($('snowl').value);
   cfg.biomeEdge = Number($('bedge').value);
   cfg.tilt = Number($('tilt').value);
@@ -684,7 +692,7 @@ function readUI() {
   cfg.showWater = $('showw').checked;
 }
 
-for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wdir', 'wmul', 'tilt', 'tiltd', 'cont', 'plat', 'bgrid', 'bedge', 'snowl']) {
+for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wdir', 'wmul', 'tilt', 'tiltd', 'cont', 'plat', 'bgrid', 'bedge', 'snowl', 'mom', 'mann']) {
   $(id).addEventListener('input', () => { $(id + 'v').textContent = $(id).value; });
 }
 $('showw').addEventListener('change', () => { uShowWater.value = $('showw').checked ? 1 : 0; });
@@ -701,6 +709,7 @@ async function regenerate(overrides = {}) {
     $('preset').value = overrides.preset;
     if (overrides.plateau === undefined) applyPresetNoise(overrides.preset);
   }
+  for (const [k, id] of [['momentum', 'mom'], ['manning', 'mann']]) if (overrides[k] !== undefined) { $(id).value = overrides[k]; $(id + 'v').textContent = overrides[k]; }
   if (overrides.snow !== undefined) $('snow').checked = overrides.snow;
   if (overrides.snowLine !== undefined) { $('snowl').value = overrides.snowLine; $('snowlv').textContent = overrides.snowLine; }
   if (overrides.vegetation !== undefined) $('veg').checked = overrides.vegetation;
@@ -761,6 +770,8 @@ const TIPS = {
  "veg": "Post-sim vegetation: grass / forest floor where there is loose soil, a gentle slope, enough moisture (rain + time-averaged river flow nearby), no standing water, and (mountains) below the treeline. Visual only; does not change the erosion.",
  "snow": "Post-sim snow on high ground: above the snowline and below ~50° slope. Overrides rock and vegetation. Visual only; does not change the erosion.",
  "snowl": "Snowline in metres for average moisture. Wetter biomes (more rain) push it down ~250 m per +1 rain multiplier, north-facing slopes another ~80 m, so wet mountains whiten lower than dry ones.",
+ "mom": "Water momentum. 0 = classic virtual pipes: each pipe keeps its own flow, so water turns corners instantly. 1 = flow is carried downstream with the water (semi-Lagrangian), so it overshoots bends, hits outer banks and scours below drops.",
+ "mann": "Manning bed friction n, used when momentum > 0 (~0.03 for a natural channel, higher = rougher). Slows thin fast sheets more than deep channels. Erosion then uses the friction slope too, so water moving faster than the local slope explains digs harder.",
  "bshow": "Tint the map by biome: mountains white, mesa orange, forest green, plains yellow.",
  "wdir": "Direction the wind blows toward, in degrees.",
  "wmul": "Multiplier on wind lift (moving loose sand) and abrasion (wearing exposed rock).",

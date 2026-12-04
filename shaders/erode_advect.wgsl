@@ -20,6 +20,10 @@
 @group(0) @binding(3) var ground: texture_2d<f32>;
 @group(0) @binding(4) var<storage, read> MATS: array<vec4<f32>>;
 @group(0) @binding(5) var state_out: texture_storage_2d<rgba32float, write>;
+// Momentum state for the next erode_flux: (net flux through this cell's +x face, through its +y
+// face, cell velocity x, y). Written here because net_flow already loads the neighbour fluxes;
+// f16 is plenty for a carried-over momentum estimate and halves the gather bandwidth.
+@group(0) @binding(6) var vel_out: texture_storage_2d<rgba16float, write>;
 
 fn sed_at(q: vec2<i32>, n: i32) -> f32 {
     return textureLoad(state_in, clamp_grid(q, n), 0).z;
@@ -35,6 +39,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let s = textureLoad(state_in, p, 0);
 
     let v = velocity(net_flow(flux, p, n), s.y, P.cell, P.max_speed);
+    if (P.momentum > 0.0) {
+        let fc = flux_at(flux, p, n);
+        let fx = select(0.0, fc.y - flux_at(flux, p + DIR_R, n).x, p.x < n - 1);
+        let fy = select(0.0, fc.w - flux_at(flux, p + DIR_B, n).z, p.y < n - 1);
+        textureStore(vel_out, p, vec4<f32>(fx, fy, v));
+    }
     var back = v * (P.dt / P.cell);
     let bl = length(back);
     if (bl > 1.0) {

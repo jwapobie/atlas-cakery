@@ -100,6 +100,15 @@ const ok = (cond, msg, extra = '') => {
   const noVeg = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0.3, vegetation: false });
   ok(noVeg.stateHash === bio.stateHash && noVeg.matFrac[6] === 0 && noVeg.matFrac[7] === 0, 'vegetation: toggle off removes it and does not touch the sim');
   await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', vegetation: true });
+  // ---- momentum (spike): finite, deterministic, changes the result; 0 stays the classic bake
+  const momA = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', momentum: 1, manning: 0.03 });
+  const momB = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', momentum: 1, manning: 0.03 });
+  ok(!momA.error && momA.bad === 0 && momA.wetFrac < 0.3, 'momentum: bake is finite, no flooding', `${momA.error || ''} wet ${(momA.wetFrac * 100).toFixed(1)}%`);
+  ok(momA.stateHash === momB.stateHash, 'momentum: deterministic', momA.stateHash);
+  const mom0 = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', momentum: 0 });
+  ok(momA.stateHash !== mom0.stateHash, 'momentum: changes the result');
+  ok(mom0.stateHash === bio.stateHash, 'momentum: 0 is the classic pipe bake exactly');
+
   // ---- snow (post-sim): on high mountain ground, toggle and snowline behave, sim untouched
   const snowAt = () => page.evaluate(() => {
     const m = window.__tf.lastMat; const c = { snow: 0, mtnSnow: 0, mesaSnow: 0 };
