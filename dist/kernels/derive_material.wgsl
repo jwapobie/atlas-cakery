@@ -1,6 +1,15 @@
 // Material cache: the per-texel output the realtime layers and renderers read.
 //   r = surface material id / 255, g = loose depth / 8 m, b = water depth / 4 m, a = biome id / 255
 // rgba8unorm because 8-bit storage in WebGPU means rgba8*; ids fit in a byte.
+//
+// Vegetation is decided here, after the sim, from the biome's rules (biome rows 5-6): a texel turns
+// into the biome's vegetation material (grass, forest floor) when it has
+//   - enough loose soil, a gentle enough slope, and is below the treeline
+//   - enough moisture: rain multiplier + 2 x nearby wetness, where wetness is the time-averaged
+//     discharge (moist_accum) taken as a distance-weighted max over P.riparian metres
+//   - no standing water on average (lakes and channel beds stay bare)
+// Thresholds are jittered by ~25 m value noise so edges are organic instead of contour lines.
+// Static: nothing here feeds back into the sim.
 // ---- begin common/noise.wgsl ----
 // Shared math for all Terraforge kernels.
 // Integer hashing + value noise. Integer-only hashing matters: sin()-based hashes differ between
@@ -145,6 +154,9 @@ struct ErosionParams {
     biome_base: u32,
     biome_grid: u32,
     biome_count: u32,
+    moist_norm: f32, // 1 / moisture samples (derive_material)
+    riparian: f32, // how far river moisture reaches sideways, in metres
+    q_ref: f32, // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
 };
 
 @group(0) @binding(0) var<uniform> P: ErosionParams;
@@ -161,11 +173,13 @@ struct ErosionParams {
 //   row 2: (strata thickness m, cover, wind mult, hills)          cover scales erodibility
 //   row 3: cumulative rock pick weights for rocks 1..4
 //   row 4: cumulative rock pick weights for rocks 5..8
+//   row 5: (vegetation material id or 0, min soil depth m, max slope tan, treeline m)
+//   row 6: (min moisture index, max mean water depth m, 0, 0)
 //
 // Layout: a biome_grid x biome_grid grid over the map; each cell picks a biome by hash. A pure
 // function of the texel, so every kernel and every level agrees without a biome texture.
 
-const BIOME_ROWS: u32 = 5u;
+const BIOME_ROWS: u32 = 7u;
 
 fn biome_cell(c: vec2<i32>) -> u32 {
     if (P.biome_count <= 1u) {
@@ -238,7 +252,28 @@ fn surface_material(h: f32, l: f32, warp: f32, b: u32) -> u32 {
 @group(0) @binding(1) var state_in: texture_2d<f32>;
 @group(0) @binding(2) var ground: texture_2d<f32>;
 @group(0) @binding(3) var<storage, read> MATS: array<vec4<f32>>;
-@group(0) @binding(4) var mat_out: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(4) var moist: texture_2d<f32>; // (sum water depth, sum discharge) over the samples
+@group(0) @binding(5) var mat_out: texture_storage_2d<rgba8unorm, write>;
+
+fn h_at(q: vec2<i32>, n: i32) -> f32 {
+    return textureLoad(state_in, clamp_grid(q, n), 0).x;
+}
+
+// Wetness 0..1 near p: max over a 5x5 stencil spanning +-riparian metres, fading with distance.
+fn wetness_near(p: vec2<i32>, n: i32) -> f32 {
+    let stride = max(1, i32(round(P.riparian / (2.0 * P.cell))));
+    let reach = f32(stride) * 2.0 * 1.41421356 + 1.0;
+    var wet = 0.0;
+    for (var dy = -2; dy <= 2; dy = dy + 1) {
+        for (var dx = -2; dx <= 2; dx = dx + 1) {
+            let q = clamp_grid(p + vec2<i32>(dx, dy) * stride, n);
+            let qm = textureLoad(moist, q, 0).y * P.moist_norm;
+            let fall = 1.0 - length(vec2<f32>(f32(dx), f32(dy)) * f32(stride)) / reach;
+            wet = max(wet, smoothstep(0.25 * P.q_ref, P.q_ref, qm) * fall);
+        }
+    }
+    return wet;
+}
 
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -246,8 +281,29 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let p = vec2<i32>(gid.xy);
+    let n = i32(P.size);
     let s = textureLoad(state_in, p, 0);
+    let g = textureLoad(ground, p, 0);
     let b = biome_texel(p);
-    let m = surface_material(s.x, s.w, textureLoad(ground, p, 0).y, b);
+    var m = surface_material(s.x, s.w, g.y, b);
+
+    let veg = biome_row(b, 5u); // (material, min soil, max slope, treeline)
+    let vm = biome_row(b, 6u);  // (min moisture, max mean water)
+    if (veg.x > 0.5 && P.moist_norm > 0.0) {
+        let wpos = (vec2<f32>(p) + vec2<f32>(0.5)) * P.cell;
+        let j = valnoise(wpos.x / 25.0, wpos.y / 25.0, P.seed + 9001u); // -1..1
+        let gx = (h_at(p + DIR_R, n) - h_at(p + DIR_L, n)) / (2.0 * P.cell);
+        let gy = (h_at(p + DIR_B, n) - h_at(p + DIR_T, n)) / (2.0 * P.cell);
+        let slope = sqrt(gx * gx + gy * gy);
+        let mean_w = textureLoad(moist, p, 0).x * P.moist_norm;
+        let moisture = g.x + 2.0 * wetness_near(p, n);
+        if (s.w >= veg.y * (1.0 + 0.4 * j)
+            && slope <= veg.z * (1.0 + 0.2 * j)
+            && s.x <= veg.w + 40.0 * j
+            && moisture >= vm.x * (1.0 + 0.15 * j)
+            && mean_w <= vm.y) {
+            m = u32(veg.x + 0.5);
+        }
+    }
     textureStore(mat_out, p, vec4<f32>(f32(m) / 255.0, clamp(s.w / 8.0, 0.0, 1.0), clamp(s.y / 4.0, 0.0, 1.0), f32(b) / 255.0));
 }

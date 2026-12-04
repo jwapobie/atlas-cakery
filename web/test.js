@@ -83,6 +83,23 @@ const ok = (cond, msg, extra = '') => {
   ok(bio2.stateHash === bio.stateHash && bio2.matHash === bio.matHash, 'biomes: deterministic', `${bio.stateHash}/${bio.matHash}`);
   const bioHard = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0 });
   ok(bioHard.stateHash !== bio.stateHash && bioHard.bad === 0, 'biomes: seam 0 (hard steps) bakes and differs');
+  // ---- vegetation (post-sim): grass/forest floor only where the biome allows it, toggle removes it
+  await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0.3 });
+  const vegInfo = await page.evaluate(() => {
+    const m = window.__tf.lastMat; const c = { grass: 0, forest: 0, forestOutside: 0, mesaGrass: 0, mesaTexels: 0 };
+    for (let i = 0; i < m.length; i += 4) {
+      if (m[i] === 6) c.grass++;
+      if (m[i] === 7) { c.forest++; if (m[i + 3] !== 2) c.forestOutside++; }
+      if (m[i + 3] === 1) { c.mesaTexels++; if (m[i] === 6) c.mesaGrass++; }
+    }
+    return c;
+  });
+  ok(vegInfo.grass > 0 && vegInfo.forest > 0, 'vegetation: grass and forest floor grow', JSON.stringify(vegInfo));
+  ok(vegInfo.forestOutside === 0, 'vegetation: forest floor only in forest cells');
+  ok(vegInfo.mesaGrass / vegInfo.mesaTexels < 0.3, 'vegetation: mesa stays mostly bare (riparian only)', (vegInfo.mesaGrass / vegInfo.mesaTexels).toFixed(3));
+  const noVeg = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0.3, vegetation: false });
+  ok(noVeg.stateHash === bio.stateHash && noVeg.matFrac[6] === 0 && noVeg.matFrac[7] === 0, 'vegetation: toggle off removes it and does not touch the sim');
+  await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', vegetation: true });
   await bake({ size: 256, seed: 1337, erode: false, preset: 'alpine' }); // later checks use the classic preset path
 
   // ---- base shape (CP5.5): tilt/continent/plateau must change the terrain, and stay deterministic

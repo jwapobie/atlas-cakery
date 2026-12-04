@@ -148,6 +148,19 @@ Lessons from tuning (each one was a visible artifact):
   equal to the pre-biome code up to float rounding.
 - Cost: none measurable. 4000²: biome grid 9.16 s, alpine 9.11 s sim on an M4.
 
+## Vegetation — as built in CP5.8 (post-sim, static)
+
+- `moist_accum` runs every `moistEvery` (8) steps of the finest level only: sums (water depth,
+  outflow discharge / cell) into an `rg32float` ping-pong pair. ~0.15 s at 4000².
+- `derive_material` (biome rows 5–6): vegetation material if loose soil ≥ vegSoil, slope ≤ vegSlope,
+  h ≤ treeline, mean water ≤ vegWet, and moisture ≥ vegMoist, where moisture = ground.x (rain mult)
+  + 2 × wetness; wetness = distance-faded max over a 5×5 stencil spanning ±`riparian` m of
+  smoothstep(q_ref/4, q_ref, mean discharge). Thresholds jittered by 25 m value noise.
+- Calibration (seed 1337): mean discharge median ~0.1–0.2 m²/s (sheet flow), p90 ~2, p99 ~8–18;
+  `q_ref` = 4 m²/s.
+- Grass and forest floor are special material ids after the path, so `rock_frac` treats them as
+  non-rock. Nothing feeds back into the sim (vegetation off leaves the state hash unchanged).
+
 ## Params: no push constants
 
 Every kernel takes one `var<uniform> P` at `@group(0) @binding(0)`, flat scalars only (no nested

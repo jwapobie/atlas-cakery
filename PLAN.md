@@ -101,6 +101,13 @@ at any of them.
   seam (default 0.3 cell, 0 = hard step).
 - Next: jittered/noisy borders and material blending into neighbours (jwap: "no blending for now").
 
+### CP5.8 — vegetation materials, post-sim `[x]` (2026-12-04, D10)
+- Grass / forest floor decided after the sim in `derive_material` from per-biome rules (soil, slope,
+  treeline, moisture, standing water). Moisture = rain multiplier + 2 x wetness near time-averaged
+  river discharge (`moist_accum`, every 8 steps of the finest level).
+- Static: does not feed back into erosion. Coupled vegetation (option 2) only if the flat per-biome
+  `cover` reads wrong.
+
 ### CP6 — caches, streaming, and packaging `[ ]`
 - Cache format `.tfc` (see architecture doc), on-disk in Godot, in-memory + IndexedDB option on web.
 - Tile/streaming plan for 4000² base + detail caches.
@@ -123,6 +130,8 @@ at any of them.
 - **D5 (was O5) — repo.** Its own git repo at `terraforge/` (`main`, local only). jwap will provide
   the remote to push to. Branch/PR rules TBD when the remote exists.
 
+- **D10 — vegetation as a post-sim pass first** (option 1), with a time-averaged moisture channel;
+  sim-coupled vegetation later if needed (jwap, 2026-12-04).
 - **D9 — multi-biome seeding** at the bake stage, before erosion; 12×12 random grid first, blending
   later (jwap, 2026-12-03).
 - **D8 — order:** CP5 realtime layers next, then the continent/tilt base mask (jwap, 2026-12-03).

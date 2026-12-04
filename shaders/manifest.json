@@ -621,6 +621,58 @@
       "params": "erosion"
     },
     {
+      "name": "moist_accum",
+      "file": "shaders/moist_accum.wgsl",
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "size"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "ErosionParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "state_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "flux",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "texture",
+          "name": "moist_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 4,
+          "kind": "storage_texture",
+          "name": "moist_out",
+          "format": "rg32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": "erosion"
+    },
+    {
       "name": "derive_material",
       "file": "shaders/derive_material.wgsl",
       "entry": "main",
@@ -662,6 +714,13 @@
         },
         {
           "binding": 4,
+          "kind": "texture",
+          "name": "moist",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 5,
           "kind": "storage_texture",
           "name": "mat_out",
           "format": "rgba8unorm",
@@ -1053,6 +1112,18 @@
         {
           "name": "biome_count",
           "type": "u32"
+        },
+        {
+          "name": "moist_norm",
+          "type": "f32"
+        },
+        {
+          "name": "riparian",
+          "type": "f32"
+        },
+        {
+          "name": "q_ref",
+          "type": "f32"
         }
       ]
     },

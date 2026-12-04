@@ -316,3 +316,10 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
 - Height seam between cells: `biome_edge`, default 0.3 cell, 0 = hard steps. Materials are hard per cell. Material cache alpha = biome id; "show biomes" tint in the UI.
 - Classic presets = one neutral biome. Same terrain up to 1-ulp float rounding in the base (FMA ordering); erosion amplifies that to ≤0.7 m locally. Not bit-identical to ed4faf7.
 - Verified: test.js 30/30 (new: all 4 biomes placed, granite only in mountain cells, deterministic, seam 0 bakes). 4000²: biome 9.16 s, alpine 9.11 s sim, so no regression.
+
+## 2026-12-04 — CP5.8: post-sim vegetation (verified)
+- jwap chose option 1: vegetation decided after the sim, with a time-averaged moisture channel. Sim coupling comes later only if needed.
+- New kernel `moist_accum` sums (water, discharge) every 8 finest-level steps. `derive_material` applies per-biome rules: forest → forest floor; plains/mountains/mesa → grass. Mountains have a 650 m treeline; mesa needs river moisture.
+- First try used q_ref 0.05 and gave 41% grass, mesas included: median sheet flow is already ~0.2 m²/s. Recalibrated to q_ref = 4 with a ramp from q_ref/4.
+- Cost: ~0.15–0.25 s at 4000² (9.24–9.38 s vs 9.12–9.15 s without). 12 samples give the same coverage as 25.
+- Verified: test.js 35/35. New checks: veg grows; forest floor only in forest cells; mesa 9.5% grass; toggle off leaves the sim hash unchanged.

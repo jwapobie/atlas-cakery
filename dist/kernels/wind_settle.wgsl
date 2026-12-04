@@ -63,6 +63,9 @@ struct ErosionParams {
     biome_base: u32,
     biome_grid: u32,
     biome_count: u32,
+    moist_norm: f32, // 1 / moisture samples (derive_material)
+    riparian: f32, // how far river moisture reaches sideways, in metres
+    q_ref: f32, // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
 };
 
 @group(0) @binding(0) var<uniform> P: ErosionParams;

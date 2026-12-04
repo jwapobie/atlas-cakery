@@ -65,6 +65,7 @@
   <div class="row"><label>capacity ×</label><input id="cap" type="range" min="0.1" max="3" step="0.1" value="1"><span class="val" id="capv">1</span></div>
   <div class="row"><label>thermal</label><input id="therm" type="range" min="0" max="1" step="0.05" value="0.5"><span class="val" id="thermv">0.5</span></div>
   <div class="row"><label>pit fill m</label><input id="filld" type="range" min="0" max="60" step="1" value="15"><span class="val" id="filldv">15</span></div>
+  <div class="row"><label>vegetation</label><input id="veg" type="checkbox" checked><span class="val"></span></div>
   <div class="row"><label>show water</label><input id="showw" type="checkbox" checked><span class="val"></span></div>
   <button id="go">Rebake</button>
   <h1 style="margin-top:12px">Realtime layers</h1>
@@ -133,6 +134,7 @@ const cfg = {
   biomeGrid: DEFAULT_BIOMES.grid, // cells per side in 'biomes' mode
   biomeEdge: DEFAULT_BIOMES.edge, // height seam width, fraction of a cell (materials stay hard)
   showBiomes: false,
+  vegetation: true,     // post-sim grass / forest floor from the biome's rules
   tilt: 0.25,           // fraction of amplitude the field drops toward the coast edge
   tiltDir: 300,         // degrees, direction the land falls toward (uv space, +y = map +z)
   continent: 0.6,
@@ -211,6 +213,9 @@ async function bake(c) {
       noise: noiseParams(c),
       materials: MATERIALS,
       rockWeights: pre.rockWeights,
+      veg: pre.veg,
+      vegetation: c.vegetation,
+      keepMoist: !!c.keepMoist,
       biomes: biomesOf(c),
       bake: { steps, levels: c.levels ?? DEFAULT_BAKE.levels, fillDepth: c.fillDepth, ...pre.bake, ...(c.bakeX ?? {}) },
       erosion: {
@@ -225,6 +230,15 @@ async function bake(c) {
       },
     }, (p) => log(`baking ${N}²  level ${p.level} (${p.size}²)  step ${p.step}/${p.steps}  total ${p.done}/${p.totalSteps}`));
     stateTex = r.stateTex; timings = r.timings; gpuMs = r.gpuMs; matTex = r.matTex;
+    if (r.moistTex) {
+      // Diagnostic (tests): percentiles of the time-averaged discharge, to calibrate q_ref.
+      const mo = await baker.readback(r.moistTex, N, 2);
+      r.moistTex.destroy();
+      const samples = Math.floor(steps[steps.length - 1] / DEFAULT_BAKE.moistEvery);
+      const q = []; for (let i = 1; i < mo.length; i += 2) q.push(mo[i] / samples);
+      q.sort((x, y) => x - y);
+      window.__tf.moistStats = Object.fromEntries([0.5, 0.75, 0.9, 0.95, 0.99, 0.999].map((p) => [p, q[Math.floor(p * (q.length - 1))]]));
+    }
   } else {
     // Noise only: wrap the base height as a state-shaped array.
     const tbl = baker.table(noiseParams(c), MATERIALS, biomesOf(c));
@@ -651,6 +665,7 @@ function readUI() {
   cfg.fillDepth = Number($('filld').value);
   cfg.preset = $('preset').value;
   cfg.biomeGrid = Number($('bgrid').value);
+  cfg.vegetation = $('veg').checked;
   cfg.biomeEdge = Number($('bedge').value);
   cfg.tilt = Number($('tilt').value);
   cfg.tiltDir = Number($('tiltd').value);
@@ -678,6 +693,7 @@ async function regenerate(overrides = {}) {
     $('preset').value = overrides.preset;
     if (overrides.plateau === undefined) applyPresetNoise(overrides.preset);
   }
+  if (overrides.vegetation !== undefined) $('veg').checked = overrides.vegetation;
   if (overrides.showBiomes !== undefined) $('bshow').checked = overrides.showBiomes;
   if (overrides.biomeGrid) { $('bgrid').value = overrides.biomeGrid; $('bgridv').textContent = overrides.biomeGrid; }
   if (overrides.biomeEdge !== undefined) { $('bedge').value = overrides.biomeEdge; $('bedgev').textContent = overrides.biomeEdge; }
@@ -732,6 +748,7 @@ const TIPS = {
  "preset": "Material + climate bundle: rock types and weights, strata thickness, rain, wind, plateau. 'biome grid' seeds mountains / mesa / forest / plains per grid cell instead.",
  "bgrid": "Biome grid mode: cells per side. Each cell gets a random biome (by seed) with its own shape, rocks, rain, soil, cover and wind.",
  "bedge": "Biome grid mode: width of the height seam between cells, as a fraction of a cell. 0 = hard steps. Materials are always hard per cell.",
+ "veg": "Post-sim vegetation: grass / forest floor where there is loose soil, a gentle slope, enough moisture (rain + time-averaged river flow nearby), no standing water, and (mountains) below the treeline. Visual only; does not change the erosion.",
  "bshow": "Tint the map by biome: mountains white, mesa orange, forest green, plains yellow.",
  "wdir": "Direction the wind blows toward, in degrees.",
  "wmul": "Multiplier on wind lift (moving loose sand) and abrasion (wearing exposed rock).",
