@@ -114,6 +114,45 @@ const DIR_T = vec2<i32>(0, -1);
 const DIR_B = vec2<i32>(0, 1);
 
 // ---- end common/grid.wgsl ----
+// ---- begin common/biome.wgsl ----
+// Biomes. Needs noise.wgsl (hash_cell). The including kernel's P must have size, seed,
+// biome_base, biome_grid and biome_count, and the kernel must declare
+//     @group(0) @binding(N) var<storage, read> MATS: array<vec4<f32>>;
+// The biome table lives in the same buffer as the materials, starting at row P.biome_base,
+// BIOME_ROWS rows per biome:
+//   row 0: (relief scale, ridge mix, plateau, base offset)        base shape, x amplitude
+//   row 1: (plateau step m, rain mult, soil mult, strata warp mult)
+//   row 2: (strata thickness m, cover, wind mult, hills)          cover scales erodibility
+//   row 3: cumulative rock pick weights for rocks 1..4
+//   row 4: cumulative rock pick weights for rocks 5..8
+//
+// Layout: a biome_grid x biome_grid grid over the map; each cell picks a biome by hash. A pure
+// function of the texel, so every kernel and every level agrees without a biome texture.
+
+const BIOME_ROWS: u32 = 5u;
+
+fn biome_cell(c: vec2<i32>) -> u32 {
+    if (P.biome_count <= 1u) {
+        return 0u;
+    }
+    return hash_cell(c.x, c.y, P.seed ^ 0xb1e3u) % P.biome_count;
+}
+
+fn biome_cell_of(uv: vec2<f32>) -> vec2<i32> {
+    let g = i32(P.biome_grid);
+    return clamp(vec2<i32>(floor(uv * f32(P.biome_grid))), vec2<i32>(0), vec2<i32>(g - 1));
+}
+
+fn biome_texel(p: vec2<i32>) -> u32 {
+    let uv = (vec2<f32>(p) + vec2<f32>(0.5)) / f32(P.size);
+    return biome_cell(biome_cell_of(uv));
+}
+
+fn biome_row(b: u32, r: u32) -> vec4<f32> {
+    return MATS[P.biome_base + b * BIOME_ROWS + r];
+}
+
+// ---- end common/biome.wgsl ----
 
 struct LevelInitParams {
     size: u32,
@@ -129,6 +168,9 @@ struct LevelInitParams {
     warp_amp: f32,
     warp_freq: f32,
     reserved: f32,
+    biome_base: u32,
+    biome_grid: u32,
+    biome_count: u32,
 };
 
 @group(0) @binding(0) var<uniform> P: LevelInitParams;
@@ -138,6 +180,7 @@ struct LevelInitParams {
 @group(0) @binding(4) var state_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(5) var fill: texture_2d<f32>; // spill surface, first level only
 @group(0) @binding(6) var ground_out: texture_storage_2d<rg32float, write>; // (rain mult, strata warp)
+@group(0) @binding(7) var<storage, read> MATS: array<vec4<f32>>; // materials + biome table
 
 // Bilinear fetch at a continuous texel coordinate (texel centres at integer + 0.5), clamped.
 fn bilerp(t: texture_2d<f32>, pos: vec2<f32>, n: i32) -> vec4<f32> {
@@ -198,11 +241,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Rain multiplier: low-frequency noise, resolution independent (uv space), so every level
     // of the same bake sees the same rain map.
     let rn = fbm2(uv * P.rain_freq, P.seed + 4099u, 4u, 2.0, 0.5);
-    let rain = clamp(P.rain_base + P.rain_var * rn, 0.05, 4.0);
+    let bio = biome_row(biome_texel(p), 1u); // (plateau step, rain mult, soil mult, warp mult)
+    let rain = clamp(P.rain_base + P.rain_var * rn, 0.05, 4.0) * bio.y;
 
     let hb = textureLoad(base_fine, p, 0).x;
     // Strata warp: bends the horizontal rock layers so outcrops are not contour lines.
-    let warp = P.warp_amp * fbm2(uv * P.warp_freq, P.seed + 7177u, 3u, 2.0, 0.5);
+    let warp = P.warp_amp * bio.w * fbm2(uv * P.warp_freq, P.seed + 7177u, 3u, 2.0, 0.5);
     textureStore(ground_out, p, vec4<f32>(rain, warp, 0.0, 0.0));
 
     if (P.first == 1u) {
@@ -213,7 +257,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let depth = max(textureLoad(fill, p, 0).x - hb, 0.0);
         let raise = min(depth, P.fill_depth);
         // Filled pits are sediment, so the raise counts as loose material.
-        textureStore(state_out, p, vec4<f32>(hb + raise, depth - raise + P.initial_water, 0.0, P.initial_soil + raise));
+        textureStore(state_out, p, vec4<f32>(hb + raise, depth - raise + P.initial_water, 0.0, P.initial_soil * bio.z + raise));
         return;
     }
 

@@ -10,6 +10,7 @@
 //#include "common/noise.wgsl"
 //#include "common/grid.wgsl"
 //#include "common/erosion_params.wgsl"
+//#include "common/biome.wgsl"
 //#include "common/material.wgsl"
 //#include "common/pipes.wgsl"
 //#include "common/thermal.wgsl"
@@ -50,6 +51,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sed = mix(mix(s00, s10, a.x), mix(s01, s11, a.x), a.y);
 
     let w = s.y * max(1.0 - P.evaporation * P.dt, 0.0);
-    let hs = hillslope(state_in, ground, p, n, s.x, s.w, textureLoad(ground, p, 0).y);
+    let hs = hillslope(state_in, ground, p, n, s.x, s.w, textureLoad(ground, p, 0).y, biome_texel(p));
     textureStore(state_out, p, vec4<f32>(s.x + hs.x, w, sed, max(s.w + hs.y, 0.0)));
 }

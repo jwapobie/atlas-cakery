@@ -10,6 +10,7 @@
 //#include "common/noise.wgsl"
 //#include "common/grid.wgsl"
 //#include "common/erosion_params.wgsl"
+//#include "common/biome.wgsl"
 //#include "common/material.wgsl"
 //#include "common/pipes.wgsl"
 
@@ -71,7 +72,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sed = s.z;
     var loose = s.w;
     if (cap > sed) {
-        let k = MATS[surface_material(h, loose, gd.y)].x;
+        let b = biome_texel(p);
+        let k = MATS[surface_material(h, loose, gd.y, b)].x * biome_row(b, 2u).y;
         let amt = min(min(P.erosion * k * (cap - sed), P.max_erode), floor_room);
         h = h - amt;
         sed = sed + amt;

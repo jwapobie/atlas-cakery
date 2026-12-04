@@ -29,6 +29,12 @@
           "format": "r32float",
           "access": "write",
           "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "storage_buffer",
+          "name": "MATS",
+          "access": "read"
         }
       ],
       "params": [
@@ -110,6 +116,22 @@
         },
         {
           "name": "plateau_sharp",
+          "type": "f32"
+        },
+        {
+          "name": "biome_base",
+          "type": "u32"
+        },
+        {
+          "name": "biome_grid",
+          "type": "u32"
+        },
+        {
+          "name": "biome_count",
+          "type": "u32"
+        },
+        {
+          "name": "biome_edge",
           "type": "f32"
         }
       ]
@@ -266,6 +288,12 @@
           "format": "rg32float",
           "access": "write",
           "dimension": "2d"
+        },
+        {
+          "binding": 7,
+          "kind": "storage_buffer",
+          "name": "MATS",
+          "access": "read"
         }
       ],
       "params": [
@@ -320,6 +348,18 @@
         {
           "name": "reserved",
           "type": "f32"
+        },
+        {
+          "name": "biome_base",
+          "type": "u32"
+        },
+        {
+          "name": "biome_grid",
+          "type": "u32"
+        },
+        {
+          "name": "biome_count",
+          "type": "u32"
         }
       ]
     },
@@ -1001,6 +1041,18 @@
         {
           "name": "wet_limit",
           "type": "f32"
+        },
+        {
+          "name": "biome_base",
+          "type": "u32"
+        },
+        {
+          "name": "biome_grid",
+          "type": "u32"
+        },
+        {
+          "name": "biome_count",
+          "type": "u32"
         }
       ]
     },

@@ -94,6 +94,13 @@ at any of them.
 - Large-scale drainage in the base: a continent/tilt mask so basins drain to a coast instead of
   filling into marsh; plateau/terrace shaping so caprock mesas are possible.
 
+### CP5.7 — multi-biome seeding `[x]` (2026-12-03, D9)
+- Biomes seeded into the base before the sim: mountains, mesa, forest, plains. Each has its own base
+  shape, rocks, strata, rain, soil, cover and wind (`BIOMES` in `web/bake.js`).
+- Layout v1: 12×12 grid, hash-picked biome per cell. Materials hard per cell; height has a tunable
+  seam (default 0.3 cell, 0 = hard step).
+- Next: jittered/noisy borders and material blending into neighbours (jwap: "no blending for now").
+
 ### CP6 — caches, streaming, and packaging `[ ]`
 - Cache format `.tfc` (see architecture doc), on-disk in Godot, in-memory + IndexedDB option on web.
 - Tile/streaming plan for 4000² base + detail caches.
@@ -116,6 +123,8 @@ at any of them.
 - **D5 (was O5) — repo.** Its own git repo at `terraforge/` (`main`, local only). jwap will provide
   the remote to push to. Branch/PR rules TBD when the remote exists.
 
+- **D9 — multi-biome seeding** at the bake stage, before erosion; 12×12 random grid first, blending
+  later (jwap, 2026-12-03).
 - **D8 — order:** CP5 realtime layers next, then the continent/tilt base mask (jwap, 2026-12-03).
 - **D7 — Godot addon on hold** until the web tooling is solid (jwap, 2026-12-03).
 - **D6 — continent/tilt base mask: later** (jwap, 2026-12-03). Big filled bowls reading as wetland is

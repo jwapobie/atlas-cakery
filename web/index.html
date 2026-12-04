@@ -53,7 +53,10 @@
   <div class="row"><label>continent</label><input id="cont" type="range" min="0" max="1" step="0.05" value="0.6"><span class="val" id="contv">0.6</span></div>
   <div class="row"><label>plateau</label><input id="plat" type="range" min="0" max="1" step="0.05" value="0"><span class="val" id="platv">0</span></div>
   <div class="row"><label>preset</label>
-    <select id="preset"><option value="alpine" selected>alpine</option><option value="mesa">mesa</option></select></div>
+    <select id="preset"><option value="alpine" selected>alpine</option><option value="mesa">mesa</option><option value="biomes">biome grid</option></select></div>
+  <div class="row"><label>biome grid</label><input id="bgrid" type="range" min="2" max="24" step="1" value="12"><span class="val" id="bgridv">12</span></div>
+  <div class="row"><label>biome seam</label><input id="bedge" type="range" min="0" max="1" step="0.05" value="0.3"><span class="val" id="bedgev">0.3</span></div>
+  <div class="row"><label>show biomes</label><input id="bshow" type="checkbox"><span class="val"></span></div>
   <div class="row"><label>wind dir °</label><input id="wdir" type="range" min="0" max="355" step="5" value="20"><span class="val" id="wdirv">20</span></div>
   <div class="row"><label>wind ×</label><input id="wmul" type="range" min="0" max="4" step="0.25" value="1"><span class="val" id="wmulv">1</span></div>
   <div class="row"><label>erosion</label><input id="ero" type="checkbox" checked><span class="val"></span></div>
@@ -96,7 +99,7 @@
 import * as THREE from 'three/webgpu';
 import { Fn, uv, positionLocal, vec3, vec4, ivec2, vec2, float, texture, uniform, normalize, clamp, round, mix, smoothstep, select, step } from 'three/tsl';
 import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/controls/OrbitControls.js';
-import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION, MATERIALS, PRESETS, LAYERS, DEFAULT_LAYERS } from './bake.js';
+import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION, MATERIALS, PRESETS, LAYERS, DEFAULT_LAYERS, BIOMES, DEFAULT_BIOMES } from './bake.js';
 
 const $ = (id) => document.getElementById(id);
 const statsEl = $('stats');
@@ -127,6 +130,9 @@ const cfg = {
   thermal: DEFAULT_EROSION.thermal_rate,
   fillDepth: DEFAULT_BAKE.fillDepth,
   preset: 'alpine',
+  biomeGrid: DEFAULT_BIOMES.grid, // cells per side in 'biomes' mode
+  biomeEdge: DEFAULT_BIOMES.edge, // height seam width, fraction of a cell (materials stay hard)
+  showBiomes: false,
   tilt: 0.25,           // fraction of amplitude the field drops toward the coast edge
   tiltDir: 300,         // degrees, direction the land falls toward (uv space, +y = map +z)
   continent: 0.6,
@@ -168,6 +174,13 @@ function noiseParams(c) {
   };
 }
 
+// Biome layout for the bake, or null for the classic single-preset bake.
+function biomesOf(c) {
+  if (c.preset !== 'biomes') return null;
+  return { grid: c.biomeGrid, edge: c.biomeEdge, list: DEFAULT_BIOMES.list.map((n) => BIOMES[n]) };
+}
+let biomeMap = null; // { ids: Uint8Array N², N } from the material cache alpha
+
 function stats(state, N) {
   let min = Infinity, max = -Infinity, sum = 0, bad = 0, wet = 0, wsum = 0, wmax = 0;
   for (let i = 0; i < N * N; i++) {
@@ -189,7 +202,8 @@ async function bake(c) {
   let stateTex, matTex, timings = [], gpuMs = 0;
   if (c.erode) {
     const steps = (c.steps ?? DEFAULT_BAKE.steps).map((s) => Math.max(1, Math.round(s * c.stepScale)));
-    const pre = PRESETS[c.preset] ?? PRESETS.alpine;
+    // Biome mode: the global knobs stay at their defaults and each biome scales them.
+    const pre = PRESETS[c.preset] ?? { rockWeights: PRESETS.alpine.rockWeights, noise: {}, erosion: {}, bake: {} };
     const pe = { ...DEFAULT_EROSION, ...pre.erosion };
     const r = await baker.bake({
       size: N,
@@ -197,6 +211,7 @@ async function bake(c) {
       noise: noiseParams(c),
       materials: MATERIALS,
       rockWeights: pre.rockWeights,
+      biomes: biomesOf(c),
       bake: { steps, levels: c.levels ?? DEFAULT_BAKE.levels, fillDepth: c.fillDepth, ...pre.bake, ...(c.bakeX ?? {}) },
       erosion: {
         ...pe,
@@ -212,14 +227,17 @@ async function bake(c) {
     stateTex = r.stateTex; timings = r.timings; gpuMs = r.gpuMs; matTex = r.matTex;
   } else {
     // Noise only: wrap the base height as a state-shaped array.
-    const base = baker.baseHeight(N, noiseParams(c));
+    const tbl = baker.table(noiseParams(c), MATERIALS, biomesOf(c));
+    const base = baker.baseHeight(N, noiseParams(c), tbl);
     await device.queue.onSubmittedWorkDone();
+    tbl.buf.destroy();
     gpuMs = performance.now() - t0;
     const h = await baker.readback(base, N, 1);
     base.destroy();
     const state = new Float32Array(N * N * 4);
     for (let i = 0; i < N * N; i++) state[i * 4] = h[i];
     setCache(null);
+    biomeMap = null;
     return { state, mat: null, timings, gpuMs, ms: performance.now() - t0 };
   }
   const state = await baker.readback(stateTex, N, 4);
@@ -228,9 +246,13 @@ async function bake(c) {
   setCache({ stateTex, matTex, size: N, cell: c.worldSize / N, state });
   const ms = performance.now() - t0;
   // Erosion delta vs the un-eroded base at the same resolution (diagnostic only).
-  const base = baker.baseHeight(N, noiseParams(c));
+  const tbl = baker.table(noiseParams(c), MATERIALS, biomesOf(c), PRESETS[c.preset]?.rockWeights);
+  const base = baker.baseHeight(N, noiseParams(c), tbl);
   const hb = await baker.readback(base, N, 1);
   base.destroy();
+  tbl.buf.destroy();
+  biomeMap = { ids: new Uint8Array(N * N), N };
+  for (let i = 0; i < N * N; i++) biomeMap.ids[i] = mat[i * 4 + 3];
   let carve = 0, fill = 0, abs = 0;
   for (let i = 0; i < N * N; i++) {
     const d = state[i * 4] - hb[i];
@@ -308,6 +330,11 @@ function displayData(state, mat, N) {
       c = t(c, [255, 90, 60], mat[i0 + 1] / 255);
       c = t(c, [255, 210, 60], mat[i0 + 2] / 255);
       c = t(c, [60, 220, 255], mat[i0 + 3] / 255);
+    }
+    if (biomeMap && cfg.showBiomes) {
+      const bn = biomeMap.N, bx = Math.floor(((x * f + 0.5) / N) * bn), by = Math.floor(((y * f + 0.5) / N) * bn);
+      const bc = BIOMES[DEFAULT_BIOMES.list[biomeMap.ids[by * bn + bx]]]?.color ?? [1, 0, 1];
+      c = c.map((v, n) => v + (bc[n] * 255 - v) * 0.55);
     }
     col[o] = c[0]; col[o + 1] = c[1]; col[o + 2] = c[2]; col[o + 3] = 255;
   }
@@ -623,6 +650,8 @@ function readUI() {
   cfg.thermal = Number($('therm').value);
   cfg.fillDepth = Number($('filld').value);
   cfg.preset = $('preset').value;
+  cfg.biomeGrid = Number($('bgrid').value);
+  cfg.biomeEdge = Number($('bedge').value);
   cfg.tilt = Number($('tilt').value);
   cfg.tiltDir = Number($('tiltd').value);
   cfg.continent = Number($('cont').value);
@@ -632,7 +661,7 @@ function readUI() {
   cfg.showWater = $('showw').checked;
 }
 
-for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wdir', 'wmul', 'tilt', 'tiltd', 'cont', 'plat']) {
+for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wdir', 'wmul', 'tilt', 'tiltd', 'cont', 'plat', 'bgrid', 'bedge']) {
   $(id).addEventListener('input', () => { $(id + 'v').textContent = $(id).value; });
 }
 $('showw').addEventListener('change', () => { uShowWater.value = $('showw').checked ? 1 : 0; });
@@ -649,6 +678,9 @@ async function regenerate(overrides = {}) {
     $('preset').value = overrides.preset;
     if (overrides.plateau === undefined) applyPresetNoise(overrides.preset);
   }
+  if (overrides.showBiomes !== undefined) $('bshow').checked = overrides.showBiomes;
+  if (overrides.biomeGrid) { $('bgrid').value = overrides.biomeGrid; $('bgridv').textContent = overrides.biomeGrid; }
+  if (overrides.biomeEdge !== undefined) { $('bedge').value = overrides.biomeEdge; $('bedgev').textContent = overrides.biomeEdge; }
   uShowWater.value = cfg.showWater ? 1 : 0;
   log(`baking ${cfg.size}² …`);
   try {
@@ -690,14 +722,17 @@ const TIPS = {
  "seed": "Random seed for every noise field (height, rain, strata, rock picks). Same seed + same settings = identical bake.",
  "amp": "Maximum relief of the base noise, in metres.",
  "freq": "Base noise frequency across the map. Higher = more, smaller mountains.",
- "ridge": "Blend from rounded fBm hills (0) to sharp ridged mountains (1).",
+ "ridge": "Blend from rounded fBm hills (0) to sharp ridged mountains (1). Biome grid mode uses each biome's own ridge instead.",
  "warp": "Domain warp strength: bends the noise so ridges and valleys meander.",
  "oct": "Noise octaves: more = finer detail in the base before erosion.",
  "tilt": "Regional slope as a fraction of amplitude. The whole map falls toward one edge, so basins drain to that coast.",
  "tiltd": "Direction the land falls toward, in degrees.",
  "cont": "Continent mask strength: very-low-frequency variation between broad lowlands (35% relief) and uplands.",
- "plat": "Terrace the base into flat benches with steep risers (mesas). The mesa preset turns this on.",
- "preset": "Material + climate bundle: rock types and weights, strata thickness, rain, wind, plateau.",
+ "plat": "Terrace the base into flat benches with steep risers (mesas). The mesa preset turns this on. Biome grid mode uses each biome's own plateau instead.",
+ "preset": "Material + climate bundle: rock types and weights, strata thickness, rain, wind, plateau. 'biome grid' seeds mountains / mesa / forest / plains per grid cell instead.",
+ "bgrid": "Biome grid mode: cells per side. Each cell gets a random biome (by seed) with its own shape, rocks, rain, soil, cover and wind.",
+ "bedge": "Biome grid mode: width of the height seam between cells, as a fraction of a cell. 0 = hard steps. Materials are always hard per cell.",
+ "bshow": "Tint the map by biome: mountains white, mesa orange, forest green, plains yellow.",
  "wdir": "Direction the wind blows toward, in degrees.",
  "wmul": "Multiplier on wind lift (moving loose sand) and abrasion (wearing exposed rock).",
  "ero": "Run the erosion/wind sim. Off = raw base noise only (fast).",
@@ -736,6 +771,7 @@ for (const id of ['vrad', 'vw', 'pathw', 'ramp', 'cstep']) $(id).addEventListene
 // Layer settings are global per layer: re-evaluate, no repaint needed.
 $('ramp').addEventListener('change', () => { layerCfg.rockAmp = Number($('ramp').value); updateDetail(); });
 $('cstep').addEventListener('change', () => { layerCfg.cliffStep = Number($('cstep').value); updateDetail(); });
+$('bshow').addEventListener('change', () => { cfg.showBiomes = $('bshow').checked; updateDetail(); });
 $('mshow').addEventListener('change', () => { cfg.showMask = $('mshow').checked; updateDetail(); });
 $('tsize').addEventListener('change', () => { detail.tileSize = Number($('tsize').value); updateDetail(); });
 $('dshow').addEventListener('change', () => { detail.enabled = $('dshow').checked; updateDetail(); });
@@ -783,6 +819,7 @@ async function boot() {
   if (q.has('amp')) { $('amp').value = q.get('amp'); $('ampv').textContent = q.get('amp'); }
   if (q.has('erode')) $('ero').checked = q.get('erode') !== '0';
   if (q.has('preset')) $('preset').value = q.get('preset');
+  if (q.has('biomes')) { $('preset').value = 'biomes'; $('bshow').checked = true; cfg.showBiomes = true; }
   if (q.has('noboot')) { document.title = 'Terraforge · ready'; return; }
 
   await regenerate();

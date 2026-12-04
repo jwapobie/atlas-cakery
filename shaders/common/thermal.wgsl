@@ -8,8 +8,8 @@
 // talus_pair), so material is conserved and the result does not depend on dispatch order.
 // Moved material is loose: gains add to L, losses come out of L first, then bedrock.
 // Returns (dh, dL) for texel p.
-fn hillslope(st: texture_2d<f32>, gr: texture_2d<f32>, p: vec2<i32>, n: i32, h: f32, l: f32, warp: f32) -> vec2<f32> {
-    let my_talus = MATS[surface_material(h, l, warp)].y;
+fn hillslope(st: texture_2d<f32>, gr: texture_2d<f32>, p: vec2<i32>, n: i32, h: f32, l: f32, warp: f32, b: u32) -> vec2<f32> {
+    let my_talus = MATS[surface_material(h, l, warp, b)].y;
     var gain = 0.0;
     var loss = 0.0;
     var lap = 0.0;
@@ -34,7 +34,7 @@ fn hillslope(st: texture_2d<f32>, gr: texture_2d<f32>, p: vec2<i32>, n: i32, h: 
                 // Cheap reject first: MATS[0] (loose) has the lowest talus by convention, so if the
                 // drop is under that, no material can slump; skips the strata lookup on most texels.
                 if (hn - h > P.talus * MATS[0].y * d) {
-                    let tn = MATS[surface_material(hn, sn.w, textureLoad(gr, q, 0).y)].y;
+                    let tn = MATS[surface_material(hn, sn.w, textureLoad(gr, q, 0).y, biome_texel(q))].y;
                     gain = gain + max(hn - h - P.talus * tn * d, 0.0);
                 }
             } else {

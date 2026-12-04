@@ -113,7 +113,7 @@ Lessons from tuning (each one was a visible artifact):
 - `state` = (height, water, sediment, **loose depth L**); bedrock = h − L. Static per level:
   `ground` (`rg32float`) = (rain multiplier, strata warp), written by `level_init`.
 - Material table: read-only storage buffer `array<vec4f>` = (erodibility, talus tan, wind abrasion,
-  cumulative rock pick weight). Id 0 = loose sediment and must have the lowest talus (the
+  0; rock pick weights moved to the biome rows in CP5.7). Id 0 = loose sediment and must have the lowest talus (the
   hillslope kernel uses it as a cheap reject bound). Ids 1..R = rock.
 - Rock at a texel = strata(bedrock z + warp): layer = floor(z′ / strata_thickness), hashed with
   the seed, picked by cumulative weight. Cutting down exposes different layers; no 3D volume stored.
@@ -125,12 +125,28 @@ Lessons from tuning (each one was a visible artifact):
   slope, lee shelter from one upwind height sample; lifts L, abrades exposed rock) → `rg32float`
   lift; `wind_settle` lands it `wind_hop` texels downwind via a bilinear gather. Wind flips the
   state parity, so the host keeps bind groups for both parities.
-- `derive_material` → `rgba8unorm` material cache: (id, L/8 m, water/4 m, 1). This is the cache
+- `derive_material` → `rgba8unorm` material cache: (id, L/8 m, water/4 m, biome id). This is the cache
   the realtime layers and renderers read.
 - Presets (`web/bake.js` `PRESETS`): alpine (granite/limestone, wet, calm) and mesa (sandstone/
   shale, thin strata, dry, windy).
 - Cost: strata lookups add ~12%, wind ~2.5%. Coarse steps cut 2400 → 2000 to hold the budget:
   4000² = 9.15 s sim on an M4.
+
+## Biomes — as built in CP5.7
+
+- The material buffer is also the biome table: material rows (erodibility, talus, abrasion, 0), then
+  5 rows per biome from `biome_base`: (relief, ridge, plateau, base) · (plateau step, rain×, soil×,
+  warp×) · (strata m, cover, wind×, hills) · cumulative rock weights 1–4 · 5–8.
+- Biome at a texel is a pure function: `hash(cell of uv in a biome_grid² grid, seed) % count`
+  (`common/biome.wgsl`). Every kernel and level agrees without a biome texture; swapping in a
+  painted/jittered biome-id texture later only changes `biome_texel`.
+- `base_height` evaluates the shared noise once, then shapes it per biome and blends the ≤4
+  surrounding cells with a smoothstep seam (`biome_edge`, fraction of a cell; 0 = hard step).
+- `level_init`: rain, soil and strata warp × the biome's multipliers. `erode_water`: erodibility ×
+  cover. `wind_lift`: lift and abrasion × wind. `rock_at`: biome's strata thickness and rock weights.
+- Material cache alpha = biome id. The classic presets are a single neutral biome (grid 1, edge 0),
+  equal to the pre-biome code up to float rounding.
+- Cost: none measurable. 4000²: biome grid 9.16 s, alpine 9.11 s sim on an M4.
 
 ## Params: no push constants
 

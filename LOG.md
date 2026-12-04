@@ -308,3 +308,11 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
 - Whole map is relayered at display res, so every placed volume shows (previously only the latest). Mask overlay toggle added.
 - Tradeoff: rock amp / cliff step are per-layer globals now; per-volume = shape + weight (strength) + path width.
 - Verified: test.js all green (no change outside volume, deterministic, order-independent); tile 1 vol 42 ms vs 300 vols 65 ms (diff = paint cost); 38-volume screenshot OK, no console errors.
+
+## 2026-12-03 — CP5.7: multi-biome seeding (verified)
+- jwap: seed mesas/forests/mountains/plains into the base before the sim; 12×12 grid, random biome per cell, no blending yet.
+- `common/biome.wgsl`: biome = hash(grid cell, seed) % count, a pure function, so no texture is needed and every kernel agrees. The biome table sits in the material buffer after the materials, 5 rows per biome.
+- Per biome: base shape (relief, ridge, plateau+step, base offset, hills), rock weights and strata thickness, rain×, soil×, strata warp×, cover (erodibility×), wind×. Defined in `BIOMES` in bake.js.
+- Height seam between cells: `biome_edge`, default 0.3 cell, 0 = hard steps. Materials are hard per cell. Material cache alpha = biome id; "show biomes" tint in the UI.
+- Classic presets = one neutral biome. Same terrain up to 1-ulp float rounding in the base (FMA ordering); erosion amplifies that to ≤0.7 m locally. Not bit-identical to ed4faf7.
+- Verified: test.js 30/30 (new: all 4 biomes placed, granite only in mountain cells, deterministic, seam 0 bakes). 4000²: biome 9.16 s, alpine 9.11 s sim, so no regression.

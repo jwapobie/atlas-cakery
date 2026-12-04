@@ -69,6 +69,22 @@ const ok = (cond, msg, extra = '') => {
   const calm = await bake({ size: 512, seed: 1337, erode: true, preset: 'mesa', windMul: 0 });
   ok(calm.stateHash !== mes.stateHash, 'wind: changes the result');
 
+  // ---- biome grid: hash-picked biome per cell, per-biome rocks; deterministic
+  const bio = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0.3 });
+  const bioInfo = await page.evaluate(() => {
+    const m = window.__tf.lastMat, seen = new Set(); let granite = 0, graniteOutside = 0;
+    for (let i = 0; i < m.length; i += 4) { seen.add(m[i + 3]); if (m[i] === 4) { granite++; if (m[i + 3] !== 0) graniteOutside++; } }
+    return { biomes: [...seen].sort(), granite, graniteOutside };
+  });
+  ok(!bio.error && bio.bad === 0, 'biomes: bake is finite', bio.error || '');
+  ok(bioInfo.biomes.length === 4, 'biomes: all four biomes placed', JSON.stringify(bioInfo.biomes));
+  ok(bioInfo.granite > 0 && bioInfo.graniteOutside === 0, 'biomes: granite only in mountain cells', JSON.stringify(bioInfo));
+  const bio2 = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0.3 });
+  ok(bio2.stateHash === bio.stateHash && bio2.matHash === bio.matHash, 'biomes: deterministic', `${bio.stateHash}/${bio.matHash}`);
+  const bioHard = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0 });
+  ok(bioHard.stateHash !== bio.stateHash && bioHard.bad === 0, 'biomes: seam 0 (hard steps) bakes and differs');
+  await bake({ size: 256, seed: 1337, erode: false, preset: 'alpine' }); // later checks use the classic preset path
+
   // ---- base shape (CP5.5): tilt/continent/plateau must change the terrain, and stay deterministic
   const flat = await bake({ size: 256, seed: 1337, erode: false, tilt: 0, continent: 0, plateau: 0 });
   const tilted = await bake({ size: 256, seed: 1337, erode: false, tilt: 0.4, continent: 0, plateau: 0 });

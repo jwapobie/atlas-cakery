@@ -9,6 +9,7 @@
 //#include "common/noise.wgsl"
 //#include "common/grid.wgsl"
 //#include "common/erosion_params.wgsl"
+//#include "common/biome.wgsl"
 //#include "common/material.wgsl"
 
 @group(0) @binding(1) var state_in: texture_2d<f32>;
@@ -43,11 +44,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rise = h_at(up, n) - s.x;
     let shelter = clamp(1.0 - rise / (P.wind_shelter * P.wind_hop * 2.0 * P.cell), 0.0, 1.0);
 
-    let loose = min(s.w, P.wind_lift * exposure * shelter);
+    let b = biome_texel(p);
+    let wmul = biome_row(b, 2u).z;
+    let loose = min(s.w, P.wind_lift * wmul * exposure * shelter);
     var abrade = 0.0;
     if (s.w <= P.loose_min) {
-        let m = surface_material(s.x, s.w, textureLoad(ground, p, 0).y);
-        abrade = P.wind_abrasion * MATS[m].z * max(along, 0.0) * shelter;
+        let m = surface_material(s.x, s.w, textureLoad(ground, p, 0).y, b);
+        abrade = P.wind_abrasion * wmul * MATS[m].z * max(along, 0.0) * shelter;
     }
     textureStore(lift_out, p, vec4<f32>(loose + abrade, loose, 0.0, 0.0));
 }

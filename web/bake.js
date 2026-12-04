@@ -61,19 +61,67 @@ export const PRESETS = {
 	},
 };
 
-export function materialTable(materials, rockWeights) {
+// Biomes for the multi-biome base. Each one reshapes the shared base noise and sets its own
+// climate and rocks. Fields (see shaders/common/biome.wgsl for the row layout):
+//   relief  x amplitude on the noise relief    ridge   fBm (0) .. ridged (1) mix
+//   plateau terrace strength, plateauStep m     base    height offset, fraction of amplitude
+//   hills   rolling-hill amount                 rain    x rain multiplier
+//   soil    x initial loose soil                warp    x strata warp amplitude
+//   strata  m per rock layer                    cover   x erodibility (vegetation holds soil)
+//   wind    x wind lift and abrasion            rockWeights  index-aligned with MATERIALS
+export const BIOMES = {
+	mountains: {
+		color: [0.86, 0.88, 0.95], relief: 1.6, ridge: 0.9, plateau: 0, plateauStep: 44, base: 0.08, hills: 0.05,
+		rain: 1.3, soil: 0.4, warp: 1.6, strata: 60, cover: 1.0, wind: 0.2, rockWeights: [0, 0.2, 0.1, 0.3, 0.4],
+	},
+	mesa: {
+		color: [0.85, 0.45, 0.25], relief: 0.5, ridge: 0.15, plateau: 0.85, plateauStep: 44, base: 0.05, hills: 0.05,
+		rain: 0.4, soil: 0.3, warp: 0.25, strata: 22, cover: 1.0, wind: 2.0, rockWeights: [0, 0.35, 0.5, 0.15, 0],
+	},
+	forest: {
+		color: [0.25, 0.55, 0.25], relief: 0.3, ridge: 0.3, plateau: 0, plateauStep: 44, base: 0.03, hills: 0.35,
+		rain: 1.2, soil: 2.0, warp: 1.0, strata: 40, cover: 0.35, wind: 0.05, rockWeights: [0, 0.5, 0.1, 0.4, 0],
+	},
+	plains: {
+		color: [0.80, 0.80, 0.35], relief: 0.08, ridge: 0.0, plateau: 0, plateauStep: 44, base: 0.0, hills: 0.1,
+		rain: 0.8, soil: 1.5, warp: 1.0, strata: 40, cover: 0.6, wind: 0.5, rockWeights: [0, 0.4, 0.5, 0.1, 0],
+	},
+};
+export const BIOME_ROWS = 5;
+export const DEFAULT_BIOMES = { grid: 12, edge: 0.3, list: ['mountains', 'mesa', 'forest', 'plains'] };
+
+// The single-biome table that reproduces the classic preset path: neutral multipliers, the
+// noise sliders' ridge/plateau, and the preset's rocks and strata.
+export function singleBiome(noise, rockWeights = PRESETS.alpine.rockWeights, strata = DEFAULT_EROSION.strata_thickness) {
+	return {
+		relief: 1, ridge: noise.ridge_mix, plateau: noise.plateau, plateauStep: noise.plateau_step, base: 0, hills: 0.05,
+		rain: 1, soil: 1, warp: 1, strata, cover: 1, wind: 1, rockWeights,
+	};
+}
+
+// Material + biome table, one storage buffer: material rows (erodibility, talus, abrasion, 0),
+// then BIOME_ROWS rows per biome. Returns { data, rockCount, biomeBase, biomeCount }.
+export function materialTable(materials, biomes) {
 	const rockCount = materials.filter((m, i) => i > 0 && !m.special).length;
-	let total = 0;
-	for (let i = 1; i <= rockCount; i++) total += rockWeights[i] ?? 0;
-	const data = new Float32Array(materials.length * 4);
-	let cum = 0;
-	materials.forEach((m, i) => {
-		if (i > 0 && i <= rockCount) cum += (rockWeights[i] ?? 0) / (total || 1);
-		// Last rock is pinned to exactly 1 so float round-off can never fall through the pick.
-		const w = i === 0 ? 0 : i === rockCount ? 1 : i > rockCount ? 2 : cum;
-		data.set([m.erodibility, m.talus, m.abrasion, w], i * 4);
+	if (rockCount > 8) throw new Error('at most 8 rock types');
+	const biomeBase = materials.length;
+	const data = new Float32Array((biomeBase + biomes.length * BIOME_ROWS) * 4);
+	materials.forEach((m, i) => data.set([m.erodibility, m.talus, m.abrasion, 0], i * 4));
+	biomes.forEach((b, bi) => {
+		const o = (biomeBase + bi * BIOME_ROWS) * 4;
+		data.set([b.relief, b.ridge, b.plateau, b.base], o);
+		data.set([b.plateauStep, b.rain, b.soil, b.warp], o + 4);
+		data.set([b.strata, b.cover, b.wind, b.hills], o + 8);
+		// Cumulative rock pick weights; the last rock is pinned to 1 so round-off never falls through.
+		let total = 0;
+		for (let i = 1; i <= rockCount; i++) total += b.rockWeights[i] ?? 0;
+		let cum = 0;
+		for (let i = 1; i <= rockCount; i++) {
+			cum += (b.rockWeights[i] ?? 0) / (total || 1);
+			data[o + 12 + (i - 1)] = i === rockCount ? 1 : cum;
+		}
 	});
-	return { data, rockCount };
+	return { data, rockCount, biomeBase, biomeCount: biomes.length };
 }
 
 // Per-layer settings for detail_tile (the mask only carries weights).
@@ -212,15 +260,29 @@ export class Baker {
 		return this.device.createTexture({ label, size: [size, size], format, usage: usageTex() });
 	}
 
-	baseHeight(size, noise) {
+	// GPU material + biome table. biomes = { grid, edge, list: [biome objects] }; omitted = one
+	// biome built from the noise sliders (the classic single-preset bake).
+	table(noise, materials = MATERIALS, biomes = null, rockWeights, strata) {
+		const list = biomes?.list ?? [singleBiome(noise, rockWeights, strata)];
+		const t = materialTable(materials, list);
+		const buf = this.device.createBuffer({ label: 'materials+biomes', size: t.data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+		this.device.queue.writeBuffer(buf, 0, t.data);
+		const bp = { biome_base: t.biomeBase, biome_grid: biomes ? biomes.grid : 1, biome_count: t.biomeCount };
+		return { ...t, buf, bp, edge: biomes ? biomes.edge ?? 0 : 0 };
+	}
+
+	baseHeight(size, noise, table = null) {
+		const own = !table;
+		if (own) table = this.table(noise);
 		const t = this.tex('base ' + size, size, 'r32float');
-		const pb = this.params('base_height', { size, ...noise });
+		const pb = this.params('base_height', { size, ...noise, ...table.bp, biome_edge: table.edge });
 		const enc = this.device.createCommandEncoder();
 		const pass = enc.beginComputePass();
-		this.dispatch(pass, 'base_height', this.bind('base_height', [pb, t]), size);
+		this.dispatch(pass, 'base_height', this.bind('base_height', [pb, t, table.buf]), size);
 		pass.end();
 		this.device.queue.submit([enc.finish()]);
 		pb.destroy();
+		if (own) table.buf.destroy();
 		return t;
 	}
 
@@ -277,9 +339,8 @@ export class Baker {
 		const B = { ...DEFAULT_BAKE, ...(cfg.bake ?? {}) };
 		const E = { ...DEFAULT_EROSION, ...(cfg.erosion ?? {}) };
 		const noise = cfg.noise;
-		const mats = materialTable(cfg.materials ?? MATERIALS, cfg.rockWeights ?? PRESETS.alpine.rockWeights);
-		const matsBuf = d.createBuffer({ label: 'materials', size: mats.data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-		d.queue.writeBuffer(matsBuf, 0, mats.data);
+		const mats = this.table(noise, cfg.materials ?? MATERIALS, cfg.biomes ?? null, cfg.rockWeights ?? PRESETS.alpine.rockWeights, E.strata_thickness);
+		const matsBuf = mats.buf;
 		const windAng = ((E.wind_angle_deg ?? 0) * Math.PI) / 180;
 
 		const levels = [];
@@ -301,7 +362,7 @@ export class Baker {
 			const tl = performance.now();
 			const cell = cfg.worldSize / n;
 			const dt = B.cfl * Math.sqrt(cell / (4 * E.gravity * E.pipe_area));
-			const base = this.baseHeight(n, noise);
+			const base = this.baseHeight(n, noise, mats);
 			const S = [this.tex(`state${li}a`, n, 'rgba32float'), this.tex(`state${li}b`, n, 'rgba32float')];
 			const F = [this.tex(`flux${li}a`, n, 'rgba32float'), this.tex(`flux${li}b`, n, 'rgba32float')];
 			const lift = this.tex(`lift${li}`, n, 'rg32float');
@@ -328,10 +389,11 @@ export class Baker {
 					warp_amp: B.warpAmp,
 					warp_freq: B.warpFreq,
 					reserved: 0,
+					...mats.bp,
 				});
 				const enc = d.createCommandEncoder();
 				const pass = enc.beginComputePass();
-				this.dispatch(pass, 'level_init', this.bind('level_init', [pb, base, prev ? prev.base : dummyR, prev ? prev.state : dummy, S[0], filled ? filled.tex : dummyR, ground]), n);
+				this.dispatch(pass, 'level_init', this.bind('level_init', [pb, base, prev ? prev.base : dummyR, prev ? prev.state : dummy, S[0], filled ? filled.tex : dummyR, ground, matsBuf]), n);
 				pass.end();
 				d.queue.submit([enc.finish()]);
 				pb.destroy();
@@ -348,7 +410,7 @@ export class Baker {
 
 			const creep = Math.min(0.24, E.creep_kappa * dt / (cell * cell));
 			const ep = this.params('erode_flux', {
-				size: n, seed: noise.seed, flags: 0, rock_count: mats.rockCount, cell, dt, ...E, creep,
+				size: n, seed: noise.seed, flags: 0, rock_count: mats.rockCount, cell, dt, ...E, creep, ...mats.bp,
 				wind_dir_x: Math.cos(windAng), wind_dir_y: Math.sin(windAng),
 			});
 			if (lastParams) lastParams.destroy();

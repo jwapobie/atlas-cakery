@@ -11,6 +11,7 @@
 // Gather-only: writes its own texel.
 //#include "common/noise.wgsl"
 //#include "common/grid.wgsl"
+//#include "common/biome.wgsl"
 
 struct LevelInitParams {
     size: u32,
@@ -26,6 +27,9 @@ struct LevelInitParams {
     warp_amp: f32,
     warp_freq: f32,
     reserved: f32,
+    biome_base: u32,
+    biome_grid: u32,
+    biome_count: u32,
 };
 
 @group(0) @binding(0) var<uniform> P: LevelInitParams;
@@ -35,6 +39,7 @@ struct LevelInitParams {
 @group(0) @binding(4) var state_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(5) var fill: texture_2d<f32>; // spill surface, first level only
 @group(0) @binding(6) var ground_out: texture_storage_2d<rg32float, write>; // (rain mult, strata warp)
+@group(0) @binding(7) var<storage, read> MATS: array<vec4<f32>>; // materials + biome table
 
 // Bilinear fetch at a continuous texel coordinate (texel centres at integer + 0.5), clamped.
 fn bilerp(t: texture_2d<f32>, pos: vec2<f32>, n: i32) -> vec4<f32> {
@@ -95,11 +100,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Rain multiplier: low-frequency noise, resolution independent (uv space), so every level
     // of the same bake sees the same rain map.
     let rn = fbm2(uv * P.rain_freq, P.seed + 4099u, 4u, 2.0, 0.5);
-    let rain = clamp(P.rain_base + P.rain_var * rn, 0.05, 4.0);
+    let bio = biome_row(biome_texel(p), 1u); // (plateau step, rain mult, soil mult, warp mult)
+    let rain = clamp(P.rain_base + P.rain_var * rn, 0.05, 4.0) * bio.y;
 
     let hb = textureLoad(base_fine, p, 0).x;
     // Strata warp: bends the horizontal rock layers so outcrops are not contour lines.
-    let warp = P.warp_amp * fbm2(uv * P.warp_freq, P.seed + 7177u, 3u, 2.0, 0.5);
+    let warp = P.warp_amp * bio.w * fbm2(uv * P.warp_freq, P.seed + 7177u, 3u, 2.0, 0.5);
     textureStore(ground_out, p, vec4<f32>(rain, warp, 0.0, 0.0));
 
     if (P.first == 1u) {
@@ -110,7 +116,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let depth = max(textureLoad(fill, p, 0).x - hb, 0.0);
         let raise = min(depth, P.fill_depth);
         // Filled pits are sediment, so the raise counts as loose material.
-        textureStore(state_out, p, vec4<f32>(hb + raise, depth - raise + P.initial_water, 0.0, P.initial_soil + raise));
+        textureStore(state_out, p, vec4<f32>(hb + raise, depth - raise + P.initial_water, 0.0, P.initial_soil * bio.z + raise));
         return;
     }
 

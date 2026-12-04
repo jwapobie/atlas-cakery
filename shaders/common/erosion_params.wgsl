@@ -33,6 +33,9 @@ struct ErosionParams {
     wind_shelter: f32,
     wind_abrasion: f32,
     wet_limit: f32,
+    biome_base: u32,
+    biome_grid: u32,
+    biome_count: u32,
 };
 
 @group(0) @binding(0) var<uniform> P: ErosionParams;

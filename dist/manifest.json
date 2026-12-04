@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T23:32:52.331Z",
+  "generatedAt": "2026-12-03T23:57:04.469Z",
   "kernels": {
     "base_height": {
       "entry": "main",
@@ -27,6 +27,12 @@
           "format": "r32float",
           "access": "write",
           "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "storage_buffer",
+          "name": "MATS",
+          "access": "read"
         }
       ],
       "params": [
@@ -169,9 +175,37 @@
           "wgslType": "f32",
           "offset": 76,
           "size": 4
+        },
+        {
+          "name": "biome_base",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 80,
+          "size": 4
+        },
+        {
+          "name": "biome_grid",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 84,
+          "size": 4
+        },
+        {
+          "name": "biome_count",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 88,
+          "size": 4
+        },
+        {
+          "name": "biome_edge",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 92,
+          "size": 4
         }
       ],
-      "paramsBytes": 80,
+      "paramsBytes": 96,
       "paramSet": null,
       "source": "kernels/base_height.wgsl"
     },
@@ -441,6 +475,12 @@
           "format": "rg32float",
           "access": "write",
           "dimension": "2d"
+        },
+        {
+          "binding": 7,
+          "kind": "storage_buffer",
+          "name": "MATS",
+          "access": "read"
         }
       ],
       "params": [
@@ -533,6 +573,27 @@
           "type": "f32",
           "wgslType": "f32",
           "offset": 48,
+          "size": 4
+        },
+        {
+          "name": "biome_base",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 52,
+          "size": 4
+        },
+        {
+          "name": "biome_grid",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 56,
+          "size": 4
+        },
+        {
+          "name": "biome_count",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 60,
           "size": 4
         }
       ],
@@ -791,9 +852,30 @@
           "wgslType": "f32",
           "offset": 116,
           "size": 4
+        },
+        {
+          "name": "biome_base",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 120,
+          "size": 4
+        },
+        {
+          "name": "biome_grid",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 124,
+          "size": 4
+        },
+        {
+          "name": "biome_count",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 128,
+          "size": 4
         }
       ],
-      "paramsBytes": 128,
+      "paramsBytes": 144,
       "paramSet": "erosion",
       "source": "kernels/erode_flux.wgsl"
     },
@@ -1061,9 +1143,30 @@
           "wgslType": "f32",
           "offset": 116,
           "size": 4
+        },
+        {
+          "name": "biome_base",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 120,
+          "size": 4
+        },
+        {
+          "name": "biome_grid",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 124,
+          "size": 4
+        },
+        {
+          "name": "biome_count",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 128,
+          "size": 4
         }
       ],
-      "paramsBytes": 128,
+      "paramsBytes": 144,
       "paramSet": "erosion",
       "source": "kernels/erode_water.wgsl"
     },
@@ -1331,9 +1434,30 @@
           "wgslType": "f32",
           "offset": 116,
           "size": 4
+        },
+        {
+          "name": "biome_base",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 120,
+          "size": 4
+        },
+        {
+          "name": "biome_grid",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 124,
+          "size": 4
+        },
+        {
+          "name": "biome_count",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 128,
+          "size": 4
         }
       ],
-      "paramsBytes": 128,
+      "paramsBytes": 144,
       "paramSet": "erosion",
       "source": "kernels/erode_advect.wgsl"
     },
@@ -1594,9 +1718,30 @@
           "wgslType": "f32",
           "offset": 116,
           "size": 4
+        },
+        {
+          "name": "biome_base",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 120,
+          "size": 4
+        },
+        {
+          "name": "biome_grid",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 124,
+          "size": 4
+        },
+        {
+          "name": "biome_count",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 128,
+          "size": 4
         }
       ],
-      "paramsBytes": 128,
+      "paramsBytes": 144,
       "paramSet": "erosion",
       "source": "kernels/wind_lift.wgsl"
     },
@@ -1851,9 +1996,30 @@
           "wgslType": "f32",
           "offset": 116,
           "size": 4
+        },
+        {
+          "name": "biome_base",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 120,
+          "size": 4
+        },
+        {
+          "name": "biome_grid",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 124,
+          "size": 4
+        },
+        {
+          "name": "biome_count",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 128,
+          "size": 4
         }
       ],
-      "paramsBytes": 128,
+      "paramsBytes": 144,
       "paramSet": "erosion",
       "source": "kernels/wind_settle.wgsl"
     },
@@ -2114,9 +2280,30 @@
           "wgslType": "f32",
           "offset": 116,
           "size": 4
+        },
+        {
+          "name": "biome_base",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 120,
+          "size": 4
+        },
+        {
+          "name": "biome_grid",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 124,
+          "size": 4
+        },
+        {
+          "name": "biome_count",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 128,
+          "size": 4
         }
       ],
-      "paramsBytes": 128,
+      "paramsBytes": 144,
       "paramSet": "erosion",
       "source": "kernels/derive_material.wgsl"
     },
