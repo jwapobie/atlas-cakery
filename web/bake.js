@@ -30,6 +30,10 @@ export const DEFAULT_EROSION = {
 	wet_limit: 0.05, // m of water above which ground does not blow
 	creep_kappa: 0.3, // hillslope diffusivity, m²/s; host converts to the per-step 'creep' = kappa*dt/cell²
 	riparian: 30, // m: how far river moisture reaches sideways for vegetation
+	snow_line: 600, // m at rain multiplier 1; drops snow_moist m per +1 rain mult, snow_aspect m on north faces
+	snow_moist: 250,
+	snow_slope: 1.2, // tan (~50°): steeper faces shed snow
+	snow_aspect: 80,
 	q_ref: 4, // m²/s: mean discharge that counts as fully wet (river); wetness ramps from q_ref/4. Sheet flow is ~0.2
 };
 
@@ -47,8 +51,10 @@ export const MATERIALS = [
 	// Vegetation: never in the sim, only set by derive_material's post-sim vegetation rules.
 	{ name: 'grass', color: [0.45, 0.60, 0.28], erodibility: 1.0, talus: 0.6, abrasion: 0.0, special: true },
 	{ name: 'forest floor', color: [0.20, 0.36, 0.17], erodibility: 1.0, talus: 0.6, abrasion: 0.0, special: true },
+	{ name: 'snow', color: [0.93, 0.95, 1.0], erodibility: 1.0, talus: 0.6, abrasion: 0.0, special: true },
 ];
 export const PATH_MATERIAL = MATERIALS.findIndex((m) => m.name === 'gravel path');
+export const SNOW_MATERIAL = MATERIALS.findIndex((m) => m.name === 'snow');
 
 // Presets bundle rock weights (index-aligned with MATERIALS, sediment = 0) with erosion/bake knobs.
 export const PRESETS = {
@@ -76,6 +82,7 @@ export const PRESETS = {
 //   soil    x initial loose soil                warp    x strata warp amplitude
 //   strata  m per rock layer                    cover   x erodibility (vegetation holds soil)
 //   wind    x wind lift and abrasion            rockWeights  index-aligned with MATERIALS
+//   massif  dome per cell, fraction of amplitude, so every mountain cell has a peak
 // Vegetation (post-sim, derive_material): veg = material name or null; grows where loose soil >=
 // vegSoil m, slope <= vegSlope (tan), height <= treeline m, moisture >= vegMoist and mean water <=
 // vegWet m. Moisture = rain multiplier + 2 x wetness (0..1) near time-averaged river discharge.
@@ -83,7 +90,7 @@ export const BIOMES = {
 	mountains: {
 		color: [0.86, 0.88, 0.95], relief: 1.6, ridge: 0.9, plateau: 0, plateauStep: 44, base: 0.08, hills: 0.05,
 		rain: 1.3, soil: 0.4, warp: 1.6, strata: 60, cover: 1.0, wind: 0.2, rockWeights: [0, 0.2, 0.1, 0.3, 0.4],
-		veg: 'grass', vegSoil: 0.15, vegSlope: 0.7, treeline: 650, vegMoist: 0.9, vegWet: 0.25,
+		veg: 'grass', vegSoil: 0.15, vegSlope: 0.7, treeline: 650, vegMoist: 0.9, vegWet: 0.25, massif: 0.8,
 	},
 	mesa: {
 		color: [0.85, 0.45, 0.25], relief: 0.5, ridge: 0.15, plateau: 0.85, plateauStep: 44, base: 0.05, hills: 0.05,
@@ -129,7 +136,7 @@ export function materialTable(materials, biomes, vegetation = true) {
 		const vegId = vegetation && b.veg ? materials.findIndex((m) => m.name === b.veg) : 0;
 		if (vegId < 0) throw new Error(`no vegetation material ${b.veg}`);
 		data.set([vegId, b.vegSoil ?? 0, b.vegSlope ?? 0, b.treeline ?? 0], o + 20);
-		data.set([b.vegMoist ?? 0, b.vegWet ?? 0, 0, 0], o + 24);
+		data.set([b.vegMoist ?? 0, b.vegWet ?? 0, b.massif ?? 0, 0], o + 24);
 		// Cumulative rock pick weights; the last rock is pinned to 1 so round-off never falls through.
 		let total = 0;
 		for (let i = 1; i <= rockCount; i++) total += b.rockWeights[i] ?? 0;
@@ -437,6 +444,7 @@ export class Baker {
 			const ep = this.params('erode_flux', {
 				size: n, seed: noise.seed, flags: 0, rock_count: mats.rockCount, cell, dt, ...E, creep, ...mats.bp,
 				moist_norm: moistSamples ? 1 / moistSamples : 0,
+				snow_material: cfg.snow === false ? 0 : Math.max(0, (cfg.materials ?? MATERIALS).findIndex((m) => m.name === 'snow')),
 				wind_dir_x: Math.cos(windAng), wind_dir_y: Math.sin(windAng),
 			});
 			if (lastParams) lastParams.destroy();

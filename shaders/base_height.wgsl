@@ -39,7 +39,7 @@ struct BaseHeightParams {
 
 // One biome's base height from the shared noise fields. The noise itself is shared so biomes
 // differ in shape, not in where their ridges are; neighbouring biomes then line up at seams.
-fn biome_height(b: u32, f: f32, r: f32, hills: f32, mask: f32, ramp: f32) -> f32 {
+fn biome_height(b: u32, cell: vec2<i32>, uv: vec2<f32>, f: f32, r: f32, hills: f32, mask: f32, ramp: f32) -> f32 {
     let r0 = biome_row(b, 0u); // relief scale, ridge mix, plateau, base offset
     let r1 = biome_row(b, 1u); // plateau step
     let r2 = biome_row(b, 2u); // .w = hills
@@ -55,6 +55,23 @@ fn biome_height(b: u32, f: f32, r: f32, hills: f32, mask: f32, ramp: f32) -> f32
     var relief = pow(e, 1.35) * r0.x + r2.w * hills + r0.w;
     // Continent mask: lowlands keep 35% of their relief.
     relief = relief * mix(0.35, 1.0, mask);
+
+    // Massif: a broad envelope per cell (centre jittered by up to 0.2 cell) over the cell's own
+    // ridged noise at cell scale, so a mountain cell always has ridges and peaks in it even where
+    // the shared (km-scale) noise is low. The envelope falls to zero before the cell edge, so
+    // seams stay smooth. Not scaled by the continent mask.
+    let massif = biome_row(b, 6u).z;
+    if (massif > 0.0) {
+        let hc = hash_cell(cell.x, cell.y, P.seed ^ 0x5a11u);
+        let jit = (vec2<f32>(f32(hc & 0xffffu), f32(hc >> 16u)) / 65535.0 - vec2<f32>(0.5)) * 0.4;
+        let centre = (vec2<f32>(cell) + vec2<f32>(0.5) + jit) / f32(P.biome_grid);
+        let d = length(uv - centre) * f32(P.biome_grid) / 0.75; // 1 at 0.75 cell from the centre
+        let env = 1.0 - smoothstep(0.15, 1.0, d);
+        // Ridged noise with ~1/3-cell features, domain-warped by the shared warp so ridges bend.
+        let pm = uv * f32(P.biome_grid) * 2.7 + vec2<f32>(f32(cell.x) * 1.37, f32(cell.y) * 2.11);
+        let rm = ridged2(pm, P.seed + 911u, 5u, 2.0, 0.5);
+        relief = relief + massif * env * (0.25 + rm);
+    }
 
     // Regional tilt: the whole field falls toward the edge the tilt direction points at, so most
     // noise basins open toward that coast and drainage reaches the map edge.
@@ -123,7 +140,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let w = select(1.0 - wx, wx, cx == 1) * select(1.0 - wy, wy, cy == 1);
             if (w > 0.0) {
                 let cell = clamp(i0 + vec2<i32>(cx, cy), vec2<i32>(0), vec2<i32>(g - 1));
-                height = height + w * biome_height(biome_cell(cell), f, r, hills, mask, ramp);
+                height = height + w * biome_height(biome_cell(cell), cell, uv, f, r, hills, mask, ramp);
             }
         }
     }

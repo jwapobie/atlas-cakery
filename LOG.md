@@ -323,3 +323,9 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
 - First try used q_ref 0.05 and gave 41% grass, mesas included: median sheet flow is already ~0.2 m²/s. Recalibrated to q_ref = 4 with a ramp from q_ref/4.
 - Cost: ~0.15–0.25 s at 4000² (9.24–9.38 s vs 9.12–9.15 s without). 12 samples give the same coverage as 25.
 - Verified: test.js 35/35. New checks: veg grows; forest floor only in forest cells; mesa 9.5% grass; toggle off leaves the sim hash unchanged.
+
+## 2026-12-04 — CP5.9: snow + mountain massifs (verified)
+- jwap asked for snow deposition from biome moisture and altitude. Post-sim, in derive_material: the snowline drops with the rain multiplier (biome climate) and on north faces; steep faces stay bare.
+- The default 850 m snowline gave 0.4% snow. Cause: mountain cells had no reliable mountains, because the shared base noise is km-scale and peaks fell to 200–300 m in its troughs.
+- Massif attempt 1 (an additive dome) made smooth sand cones with bullseye strata. Attempt 2: an envelope over cell-scale ridged noise gives rugged peaks. Snowline default is now 600 m; snow covers 15–35% of mountain area depending on seed.
+- Verified: test.js 38/38. New checks: snow mostly on mountains (88%, the rest on high wet forest); mesas bare; higher line means less snow; toggle off leaves the sim unchanged. 4000²: 9.36–9.50 s biome, 9.17 s alpine.

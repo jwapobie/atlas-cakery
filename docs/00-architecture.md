@@ -161,6 +161,17 @@ Lessons from tuning (each one was a visible artifact):
 - Grass and forest floor are special material ids after the path, so `rock_frac` treats them as
   non-rock. Nothing feeds back into the sim (vegetation off leaves the state hash unchanged).
 
+## Snow and massifs — as built in CP5.9
+
+- Snow (`derive_material`, last; overrides rock and vegetation): snow if h ≥ snow_line −
+  snow_moist·(ground.x − 1) − snow_aspect·northness + 30·jitter and slope ≤ snow_slope (±15%).
+  Northness = slope facing map −y, scaled by min(3·slope, 1). Defaults 600 m / 250 m / 1.2 / 80 m.
+  Static; snow off leaves the state hash unchanged.
+- Massif (biome row 6.z, mountains 0.8): relief += massif · env(d) · (0.25 + ridged(cell-scale)).
+  env = 1 − smoothstep(0.15, 1, d / 0.75 cell) around a centre jittered ±0.2 cell. Ridges come from
+  noise with ~1/3-cell features. The shared km-scale base noise is too coarse for 667 m cells.
+- 4000²: biome grid 9.36–9.50 s, alpine 9.17 s sim.
+
 ## Params: no push constants
 
 Every kernel takes one `var<uniform> P` at `@group(0) @binding(0)`, flat scalars only (no nested

@@ -108,6 +108,12 @@ at any of them.
 - Static: does not feed back into erosion. Coupled vegetation (option 2) only if the flat per-biome
   `cover` reads wrong.
 
+### CP5.9 — snow pass + mountain massifs `[x]` (2026-12-04)
+- Post-sim snow in `derive_material`, after vegetation, overriding it. A texel is snow when it is above
+  line = snow_line − 250 m·(rain mult − 1) − 80 m·northness ± 30 m jitter, and its slope is under ~50°.
+- Mountain biome `massif`: a per-cell envelope over cell-scale ridged noise, so every mountain cell
+  has peaks (before this, cells in shared-noise troughs topped out at 200–300 m).
+
 ### CP6 — caches, streaming, and packaging `[ ]`
 - Cache format `.tfc` (see architecture doc), on-disk in Godot, in-memory + IndexedDB option on web.
 - Tile/streaming plan for 4000² base + detail caches.

@@ -66,6 +66,8 @@
   <div class="row"><label>thermal</label><input id="therm" type="range" min="0" max="1" step="0.05" value="0.5"><span class="val" id="thermv">0.5</span></div>
   <div class="row"><label>pit fill m</label><input id="filld" type="range" min="0" max="60" step="1" value="15"><span class="val" id="filldv">15</span></div>
   <div class="row"><label>vegetation</label><input id="veg" type="checkbox" checked><span class="val"></span></div>
+  <div class="row"><label>snow</label><input id="snow" type="checkbox" checked><span class="val"></span></div>
+  <div class="row"><label>snowline m</label><input id="snowl" type="range" min="200" max="1600" step="10" value="600"><span class="val" id="snowlv">600</span></div>
   <div class="row"><label>show water</label><input id="showw" type="checkbox" checked><span class="val"></span></div>
   <button id="go">Rebake</button>
   <h1 style="margin-top:12px">Realtime layers</h1>
@@ -134,6 +136,8 @@ const cfg = {
   biomeGrid: DEFAULT_BIOMES.grid, // cells per side in 'biomes' mode
   biomeEdge: DEFAULT_BIOMES.edge, // height seam width, fraction of a cell (materials stay hard)
   showBiomes: false,
+  snow: true,
+  snowLine: DEFAULT_EROSION.snow_line, // m at rain multiplier 1
   vegetation: true,     // post-sim grass / forest floor from the biome's rules
   tilt: 0.25,           // fraction of amplitude the field drops toward the coast edge
   tiltDir: 300,         // degrees, direction the land falls toward (uv space, +y = map +z)
@@ -215,6 +219,7 @@ async function bake(c) {
       rockWeights: pre.rockWeights,
       veg: pre.veg,
       vegetation: c.vegetation,
+      snow: c.snow,
       keepMoist: !!c.keepMoist,
       biomes: biomesOf(c),
       bake: { steps, levels: c.levels ?? DEFAULT_BAKE.levels, fillDepth: c.fillDepth, ...pre.bake, ...(c.bakeX ?? {}) },
@@ -224,6 +229,7 @@ async function bake(c) {
         capacity: pe.capacity * c.capacity,
         thermal_rate: c.thermal,
         wind_angle_deg: c.windDir,
+        snow_line: c.snowLine,
         wind_lift: pe.wind_lift * c.windMul,
         wind_abrasion: pe.wind_abrasion * c.windMul,
         ...(c.erosionX ?? {}),
@@ -666,6 +672,8 @@ function readUI() {
   cfg.preset = $('preset').value;
   cfg.biomeGrid = Number($('bgrid').value);
   cfg.vegetation = $('veg').checked;
+  cfg.snow = $('snow').checked;
+  cfg.snowLine = Number($('snowl').value);
   cfg.biomeEdge = Number($('bedge').value);
   cfg.tilt = Number($('tilt').value);
   cfg.tiltDir = Number($('tiltd').value);
@@ -676,7 +684,7 @@ function readUI() {
   cfg.showWater = $('showw').checked;
 }
 
-for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wdir', 'wmul', 'tilt', 'tiltd', 'cont', 'plat', 'bgrid', 'bedge']) {
+for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wdir', 'wmul', 'tilt', 'tiltd', 'cont', 'plat', 'bgrid', 'bedge', 'snowl']) {
   $(id).addEventListener('input', () => { $(id + 'v').textContent = $(id).value; });
 }
 $('showw').addEventListener('change', () => { uShowWater.value = $('showw').checked ? 1 : 0; });
@@ -693,6 +701,8 @@ async function regenerate(overrides = {}) {
     $('preset').value = overrides.preset;
     if (overrides.plateau === undefined) applyPresetNoise(overrides.preset);
   }
+  if (overrides.snow !== undefined) $('snow').checked = overrides.snow;
+  if (overrides.snowLine !== undefined) { $('snowl').value = overrides.snowLine; $('snowlv').textContent = overrides.snowLine; }
   if (overrides.vegetation !== undefined) $('veg').checked = overrides.vegetation;
   if (overrides.showBiomes !== undefined) $('bshow').checked = overrides.showBiomes;
   if (overrides.biomeGrid) { $('bgrid').value = overrides.biomeGrid; $('bgridv').textContent = overrides.biomeGrid; }
@@ -749,6 +759,8 @@ const TIPS = {
  "bgrid": "Biome grid mode: cells per side. Each cell gets a random biome (by seed) with its own shape, rocks, rain, soil, cover and wind.",
  "bedge": "Biome grid mode: width of the height seam between cells, as a fraction of a cell. 0 = hard steps. Materials are always hard per cell.",
  "veg": "Post-sim vegetation: grass / forest floor where there is loose soil, a gentle slope, enough moisture (rain + time-averaged river flow nearby), no standing water, and (mountains) below the treeline. Visual only; does not change the erosion.",
+ "snow": "Post-sim snow on high ground: above the snowline and below ~50° slope. Overrides rock and vegetation. Visual only; does not change the erosion.",
+ "snowl": "Snowline in metres for average moisture. Wetter biomes (more rain) push it down ~250 m per +1 rain multiplier, north-facing slopes another ~80 m, so wet mountains whiten lower than dry ones.",
  "bshow": "Tint the map by biome: mountains white, mesa orange, forest green, plains yellow.",
  "wdir": "Direction the wind blows toward, in degrees.",
  "wmul": "Multiplier on wind lift (moving loose sand) and abrasion (wearing exposed rock).",

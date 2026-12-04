@@ -153,6 +153,11 @@ struct ErosionParams {
     biome_count: u32,
     moist_norm: f32, // 1 / moisture samples (derive_material)
     riparian: f32, // how far river moisture reaches sideways, in metres
+    snow_material: u32, // material id for snow; 0 = no snow pass
+    snow_line: f32, // snowline in metres at rain multiplier 1 on a flat, unshaded texel
+    snow_moist: f32, // metres the snowline drops per +1 of rain multiplier (wetter = lower)
+    snow_slope: f32, // max slope tan that holds snow; steeper faces stay bare rock
+    snow_aspect: f32, // metres the snowline drops on fully north-facing (shaded) slopes
     q_ref: f32, // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
 };
 
@@ -171,7 +176,8 @@ struct ErosionParams {
 //   row 3: cumulative rock pick weights for rocks 1..4
 //   row 4: cumulative rock pick weights for rocks 5..8
 //   row 5: (vegetation material id or 0, min soil depth m, max slope tan, treeline m)
-//   row 6: (min moisture index, max mean water depth m, 0, 0)
+//   row 6: (min moisture index, max mean water depth m, massif, 0)
+//          massif = height of a dome centred (jittered) in each cell, fraction of amplitude
 //
 // Layout: a biome_grid x biome_grid grid over the map; each cell picks a biome by hash. A pure
 // function of the texel, so every kernel and every level agrees without a biome texture.

@@ -1122,6 +1122,26 @@
           "type": "f32"
         },
         {
+          "name": "snow_material",
+          "type": "u32"
+        },
+        {
+          "name": "snow_line",
+          "type": "f32"
+        },
+        {
+          "name": "snow_moist",
+          "type": "f32"
+        },
+        {
+          "name": "snow_slope",
+          "type": "f32"
+        },
+        {
+          "name": "snow_aspect",
+          "type": "f32"
+        },
+        {
           "name": "q_ref",
           "type": "f32"
         }

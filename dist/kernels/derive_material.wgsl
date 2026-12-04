@@ -9,6 +9,12 @@
 //     discharge (moist_accum) taken as a distance-weighted max over P.riparian metres
 //   - no standing water on average (lakes and channel beds stay bare)
 // Thresholds are jittered by ~25 m value noise so edges are organic instead of contour lines.
+// Snow comes last and overrides rock and vegetation: a texel is snow when it is above its snowline
+//   line = snow_line - snow_moist * (rain mult - 1) - snow_aspect * northness + 30 m jitter
+// and its slope is under snow_slope (steep faces shed snow and stay bare). Rain multiplier already
+// carries the biome's climate, so wet mountains get low snowlines and dry mesas rarely any.
+// Northness = how much the slope faces map -y (toward texel row 0), scaled by steepness: shaded
+// faces hold snow lower down.
 // Static: nothing here feeds back into the sim.
 // ---- begin common/noise.wgsl ----
 // Shared math for all Terraforge kernels.
@@ -156,6 +162,11 @@ struct ErosionParams {
     biome_count: u32,
     moist_norm: f32, // 1 / moisture samples (derive_material)
     riparian: f32, // how far river moisture reaches sideways, in metres
+    snow_material: u32, // material id for snow; 0 = no snow pass
+    snow_line: f32, // snowline in metres at rain multiplier 1 on a flat, unshaded texel
+    snow_moist: f32, // metres the snowline drops per +1 of rain multiplier (wetter = lower)
+    snow_slope: f32, // max slope tan that holds snow; steeper faces stay bare rock
+    snow_aspect: f32, // metres the snowline drops on fully north-facing (shaded) slopes
     q_ref: f32, // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
 };
 
@@ -174,7 +185,8 @@ struct ErosionParams {
 //   row 3: cumulative rock pick weights for rocks 1..4
 //   row 4: cumulative rock pick weights for rocks 5..8
 //   row 5: (vegetation material id or 0, min soil depth m, max slope tan, treeline m)
-//   row 6: (min moisture index, max mean water depth m, 0, 0)
+//   row 6: (min moisture index, max mean water depth m, massif, 0)
+//          massif = height of a dome centred (jittered) in each cell, fraction of amplitude
 //
 // Layout: a biome_grid x biome_grid grid over the map; each cell picks a biome by hash. A pure
 // function of the texel, so every kernel and every level agrees without a biome texture.
@@ -287,14 +299,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let b = biome_texel(p);
     var m = surface_material(s.x, s.w, g.y, b);
 
+    let wpos = (vec2<f32>(p) + vec2<f32>(0.5)) * P.cell;
+    let j = valnoise(wpos.x / 25.0, wpos.y / 25.0, P.seed + 9001u); // -1..1, shared edge jitter
+    let gx = (h_at(p + DIR_R, n) - h_at(p + DIR_L, n)) / (2.0 * P.cell);
+    let gy = (h_at(p + DIR_B, n) - h_at(p + DIR_T, n)) / (2.0 * P.cell);
+    let slope = sqrt(gx * gx + gy * gy);
+
     let veg = biome_row(b, 5u); // (material, min soil, max slope, treeline)
     let vm = biome_row(b, 6u);  // (min moisture, max mean water)
     if (veg.x > 0.5 && P.moist_norm > 0.0) {
-        let wpos = (vec2<f32>(p) + vec2<f32>(0.5)) * P.cell;
-        let j = valnoise(wpos.x / 25.0, wpos.y / 25.0, P.seed + 9001u); // -1..1
-        let gx = (h_at(p + DIR_R, n) - h_at(p + DIR_L, n)) / (2.0 * P.cell);
-        let gy = (h_at(p + DIR_B, n) - h_at(p + DIR_T, n)) / (2.0 * P.cell);
-        let slope = sqrt(gx * gx + gy * gy);
         let mean_w = textureLoad(moist, p, 0).x * P.moist_norm;
         let moisture = g.x + 2.0 * wetness_near(p, n);
         if (s.w >= veg.y * (1.0 + 0.4 * j)
@@ -303,6 +316,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             && moisture >= vm.x * (1.0 + 0.15 * j)
             && mean_w <= vm.y) {
             m = u32(veg.x + 0.5);
+        }
+    }
+
+    if (P.snow_material > 0u) {
+        let north = select(0.0, gy / slope, slope > 1e-4) * min(slope * 3.0, 1.0);
+        let line = P.snow_line - P.snow_moist * (g.x - 1.0) - P.snow_aspect * north + 30.0 * j;
+        if (s.x >= line && slope <= P.snow_slope * (1.0 + 0.15 * j)) {
+            m = P.snow_material;
         }
     }
     textureStore(mat_out, p, vec4<f32>(f32(m) / 255.0, clamp(s.w / 8.0, 0.0, 1.0), clamp(s.y / 4.0, 0.0, 1.0), f32(b) / 255.0));

@@ -66,6 +66,11 @@ struct ErosionParams {
     biome_count: u32,
     moist_norm: f32, // 1 / moisture samples (derive_material)
     riparian: f32, // how far river moisture reaches sideways, in metres
+    snow_material: u32, // material id for snow; 0 = no snow pass
+    snow_line: f32, // snowline in metres at rain multiplier 1 on a flat, unshaded texel
+    snow_moist: f32, // metres the snowline drops per +1 of rain multiplier (wetter = lower)
+    snow_slope: f32, // max slope tan that holds snow; steeper faces stay bare rock
+    snow_aspect: f32, // metres the snowline drops on fully north-facing (shaded) slopes
     q_ref: f32, // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
 };
 

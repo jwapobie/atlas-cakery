@@ -100,6 +100,21 @@ const ok = (cond, msg, extra = '') => {
   const noVeg = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0.3, vegetation: false });
   ok(noVeg.stateHash === bio.stateHash && noVeg.matFrac[6] === 0 && noVeg.matFrac[7] === 0, 'vegetation: toggle off removes it and does not touch the sim');
   await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', vegetation: true });
+  // ---- snow (post-sim): on high mountain ground, toggle and snowline behave, sim untouched
+  const snowAt = () => page.evaluate(() => {
+    const m = window.__tf.lastMat; const c = { snow: 0, mtnSnow: 0, mesaSnow: 0 };
+    for (let i = 0; i < m.length; i += 4) if (m[i] === 8) { c.snow++; if (m[i + 3] === 0) c.mtnSnow++; if (m[i + 3] === 1) c.mesaSnow++; }
+    return c;
+  });
+  const sn = await snowAt();
+  ok(sn.snow > 0 && sn.mtnSnow / sn.snow > 0.8, 'snow: falls, mostly on mountain cells (the rest on high wet forest)', JSON.stringify(sn));
+  ok(sn.mesaSnow === 0, 'snow: dry mesas stay bare');
+  const snHigh = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', snowLine: 800 });
+  const snHighC = await snowAt();
+  ok(snHighC.snow < sn.snow, 'snow: a higher snowline means less snow', `${snHighC.snow} < ${sn.snow}`);
+  const noSnow = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', snowLine: 600, snow: false });
+  ok(noSnow.matFrac[8] === 0 && noSnow.stateHash === snHigh.stateHash, 'snow: toggle off removes it and does not touch the sim');
+  await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', snow: true });
   await bake({ size: 256, seed: 1337, erode: false, preset: 'alpine' }); // later checks use the classic preset path
 
   // ---- base shape (CP5.5): tilt/continent/plateau must change the terrain, and stay deterministic
