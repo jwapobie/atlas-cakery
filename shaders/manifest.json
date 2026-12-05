@@ -133,6 +133,10 @@
         {
           "name": "biome_edge",
           "type": "f32"
+        },
+        {
+          "name": "micro",
+          "type": "f32"
         }
       ]
     },
@@ -1202,6 +1206,10 @@
         },
         {
           "name": "manning",
+          "type": "f32"
+        },
+        {
+          "name": "hetero",
           "type": "f32"
         }
       ]

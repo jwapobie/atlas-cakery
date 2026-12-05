@@ -35,7 +35,8 @@ export const DEFAULT_EROSION = {
 	snow_slope: 1.2, // tan (~50°): steeper faces shed snow
 	snow_aspect: 80,
 	momentum: 0, // 0 = classic pipes; 1 = flux carried along the flow (semi-Lagrangian momentum)
-	manning: 0, // Manning n bed friction (s/m^(1/3)); also turns on friction-slope erosion with momentum
+	manning: 0,
+	hetero: 0, // ± erodibility variation from 20-200 m noise; breaks dead-straight channels // Manning n bed friction (s/m^(1/3)); also turns on friction-slope erosion with momentum
 	q_ref: 4, // m²/s: mean discharge that counts as fully wet (river); wetness ramps from q_ref/4. Sheet flow is ~0.2
 };
 

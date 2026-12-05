@@ -101,7 +101,7 @@ const ok = (cond, msg, extra = '') => {
   ok(noVeg.stateHash === bio.stateHash && noVeg.matFrac[6] === 0 && noVeg.matFrac[7] === 0, 'vegetation: toggle off removes it and does not touch the sim');
   await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', vegetation: true });
   // ---- momentum + 8-direction pipes: finite, deterministic, isotropic; classic path untouched
-  const classic = { size: 512, seed: 1337, erode: true, preset: 'biomes', momentum: 0, pipes8: false };
+  const classic = { size: 512, seed: 1337, erode: true, preset: 'biomes', momentum: 0, pipes8: false, micro: 0, hetero: 0 };
   const clA = await bake(classic);
   const iso = () => page.evaluate(() => {
     // Mean |sin 2θ| of the water-surface flow direction on channels: isotropic 2/π ≈ 0.637, axis-locked 0.
@@ -123,6 +123,9 @@ const ok = (cond, msg, extra = '') => {
   ok(momA.stateHash === momB.stateHash, 'momentum+8 pipes: deterministic', momA.stateHash);
   ok(momA.stateHash !== clA.stateHash, 'momentum+8 pipes: changes the result');
   ok(isoMom > 0.62 && isoMom > isoClassic, 'momentum+8 pipes: flow directions isotropic (no x/y lock)', `${isoMom.toFixed(3)} vs classic ${isoClassic.toFixed(3)}, ideal 0.637`);
+  const wig = { ...classic, momentum: 1, manning: 0.03, pipes8: true, micro: 5, hetero: 0.5 };
+  const wA = await bake(wig); const isoWig = await iso(); const wB = await bake(wig);
+  ok(!wA.error && wA.bad === 0 && wA.stateHash === wB.stateHash && wA.stateHash !== momA.stateHash && isoWig > 0.62, 'micro-relief + rock heterogeneity: finite, deterministic, still isotropic', `${isoWig.toFixed(3)} ${wA.stateHash}`);
   const clB = await bake(classic);
   ok(clB.stateHash === clA.stateHash, 'classic pipes (momentum 0, 4 pipes) unchanged after momentum runs', clA.stateHash);
 

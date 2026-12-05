@@ -169,7 +169,8 @@ struct ErosionParams {
     snow_aspect: f32, // metres the snowline drops on fully north-facing (shaded) slopes
     q_ref: f32,
     momentum: f32, // 0 = classic pipes (flux persists in place); 1 = flux carried along the flow (semi-Lagrangian)
-    manning: f32, // Manning bed roughness n (s/m^(1/3)); 0 = off, only flux_damping // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
+    manning: f32,
+    hetero: f32, // +- fraction of erodibility varied by 20-200 m noise (rock heterogeneity); 0 = uniform // Manning bed roughness n (s/m^(1/3)); 0 = off, only flux_damping // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
 };
 
 @group(0) @binding(0) var<uniform> P: ErosionParams;

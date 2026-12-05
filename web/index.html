@@ -66,6 +66,8 @@
   <div class="row"><label>momentum</label><input id="mom" type="range" min="0" max="1" step="0.05" value="1"><span class="val" id="momv">1</span></div>
   <div class="row"><label>8-dir pipes</label><input id="p8" type="checkbox" checked><span class="val"></span></div>
   <div class="row"><label>bed friction n</label><input id="mann" type="range" min="0" max="0.08" step="0.005" value="0.03"><span class="val" id="mannv">0.03</span></div>
+  <div class="row"><label>micro-relief m</label><input id="micro" type="range" min="0" max="12" step="0.5" value="5"><span class="val" id="microv">5</span></div>
+  <div class="row"><label>rock heterogeneity</label><input id="het" type="range" min="0" max="1" step="0.05" value="0.5"><span class="val" id="hetv">0.5</span></div>
   <div class="row"><label>thermal</label><input id="therm" type="range" min="0" max="1" step="0.05" value="0.5"><span class="val" id="thermv">0.5</span></div>
   <div class="row"><label>pit fill m</label><input id="filld" type="range" min="0" max="60" step="1" value="15"><span class="val" id="filldv">15</span></div>
   <div class="row"><label>vegetation</label><input id="veg" type="checkbox" checked><span class="val"></span></div>
@@ -143,6 +145,8 @@ const cfg = {
   momentum: 1,          // 0 = classic pipes, 1 = full momentum advection
   pipes8: true,        // diagonal pipes too
   manning: 0.03,        // bed friction n, used when momentum > 0
+  micro: 5,             // metres of 45-180 m bumps in the base, so channels wander
+  hetero: 0.5,          // erodibility noise (±fraction), so channels wander
   snowLine: DEFAULT_EROSION.snow_line, // m at rain multiplier 1
   vegetation: true,     // post-sim grass / forest floor from the biome's rules
   tilt: 0.25,           // fraction of amplitude the field drops toward the coast edge
@@ -183,6 +187,7 @@ function noiseParams(c) {
     plateau: c.plateau,
     plateau_step: c.plateauStep,
     plateau_sharp: c.plateauSharp,
+    micro: c.micro ?? 0,
   };
 }
 
@@ -237,6 +242,7 @@ async function bake(c) {
         wind_angle_deg: c.windDir,
         snow_line: c.snowLine,
         momentum: c.momentum,
+        hetero: c.hetero,
         manning: c.momentum > 0 ? c.manning : 0, // friction only with momentum, so momentum 0 = the classic bake exactly
         wind_lift: pe.wind_lift * c.windMul,
         wind_abrasion: pe.wind_abrasion * c.windMul,
@@ -684,6 +690,8 @@ function readUI() {
   cfg.momentum = Number($('mom').value);
   cfg.pipes8 = $('p8').checked;
   cfg.manning = Number($('mann').value);
+  cfg.micro = Number($('micro').value);
+  cfg.hetero = Number($('het').value);
   cfg.snowLine = Number($('snowl').value);
   cfg.biomeEdge = Number($('bedge').value);
   cfg.tilt = Number($('tilt').value);
@@ -695,7 +703,7 @@ function readUI() {
   cfg.showWater = $('showw').checked;
 }
 
-for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wdir', 'wmul', 'tilt', 'tiltd', 'cont', 'plat', 'bgrid', 'bedge', 'snowl', 'mom', 'mann']) {
+for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wdir', 'wmul', 'tilt', 'tiltd', 'cont', 'plat', 'bgrid', 'bedge', 'snowl', 'mom', 'mann', 'micro', 'het']) {
   $(id).addEventListener('input', () => { $(id + 'v').textContent = $(id).value; });
 }
 $('showw').addEventListener('change', () => { uShowWater.value = $('showw').checked ? 1 : 0; });
@@ -776,6 +784,8 @@ const TIPS = {
  "snowl": "Snowline in metres for average moisture. Wetter biomes (more rain) push it down ~250 m per +1 rain multiplier, north-facing slopes another ~80 m, so wet mountains whiten lower than dry ones.",
  "mom": "Water momentum. 0 = classic virtual pipes: each pipe keeps its own flow, so water turns corners instantly. 1 = flow is carried downstream with the water (semi-Lagrangian), so it overshoots bends, hits outer banks and scours below drops.",
  "p8": "8-direction pipes: water also flows diagonally (isotropic 4:1 axis:diagonal stencil). Removes the x/y staircase that momentum otherwise stretches into right-angle bends. Roughly doubles flux bandwidth.",
+ "micro": "Metres of small bumps (45-180 m wavelength) added to the base terrain. Real slopes are never perfectly planar; without these, water on smooth noise runs in long straight lines that snap to the grid's 8 directions. 0 = off.",
+ "het": "Rock heterogeneity: spatial noise on erodibility (±this fraction), like joints and weaker beds. Channels prefer soft spots, so they wander and meander instead of running straight. 0 = uniform rock.",
  "mann": "Manning bed friction n, used when momentum > 0 (~0.03 for a natural channel, higher = rougher). Slows thin fast sheets more than deep channels. Erosion then uses the friction slope too, so water moving faster than the local slope explains digs harder.",
  "bshow": "Tint the map by biome: mountains white, mesa orange, forest green, plains yellow.",
  "wdir": "Direction the wind blows toward, in degrees.",

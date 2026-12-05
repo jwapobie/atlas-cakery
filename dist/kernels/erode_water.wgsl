@@ -160,7 +160,8 @@ struct ErosionParams {
     snow_aspect: f32, // metres the snowline drops on fully north-facing (shaded) slopes
     q_ref: f32,
     momentum: f32, // 0 = classic pipes (flux persists in place); 1 = flux carried along the flow (semi-Lagrangian)
-    manning: f32, // Manning bed roughness n (s/m^(1/3)); 0 = off, only flux_damping // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
+    manning: f32,
+    hetero: f32, // +- fraction of erodibility varied by 20-200 m noise (rock heterogeneity); 0 = uniform // Manning bed roughness n (s/m^(1/3)); 0 = off, only flux_damping // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
 };
 
 @group(0) @binding(0) var<uniform> P: ErosionParams;
@@ -354,6 +355,40 @@ fn height_at(q: vec2<i32>, n: i32) -> f32 {
     return textureLoad(state_in, clamp_grid(q, n), 0).x;
 }
 
+// Steepest downhill slope over the 8 facets (centre, axis neighbour, adjacent diagonal).
+fn dinf_slope(p: vec2<i32>, n: i32, e0: f32) -> f32 {
+    let d = P.cell;
+    var best = 0.0;
+    for (var k = 0; k < 8; k = k + 1) {
+        // Axis direction for facet k (two facets per axis, one on each side).
+        let ax = k / 2;
+        let side = select(-1, 1, (k & 1) == 1);
+        var a = vec2<i32>(1, 0);
+        var b = vec2<i32>(0, 1);
+        if (ax == 1) { a = vec2<i32>(0, 1); b = vec2<i32>(1, 0); }
+        if (ax == 2) { a = vec2<i32>(-1, 0); b = vec2<i32>(0, 1); }
+        if (ax == 3) { a = vec2<i32>(0, -1); b = vec2<i32>(1, 0); }
+        let e1 = height_at(p + a, n);
+        let e2 = height_at(p + a + b * side, n);
+        let s1 = (e0 - e1) / d;
+        let s2 = (e1 - e2) / d;
+        var sl = 0.0;
+        if (s1 <= 0.0 && e0 - e2 <= 0.0) {
+            continue;
+        }
+        let r = atan2(s2, s1);
+        if (r < 0.0) {
+            sl = s1;
+        } else if (r > 0.78539816) {
+            sl = (e0 - e2) / (d * 1.41421356);
+        } else {
+            sl = sqrt(s1 * s1 + s2 * s2);
+        }
+        best = max(best, sl);
+    }
+    return best;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= P.size || gid.y >= P.size) {
@@ -388,6 +423,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             floor_room = max(floor_room, dh);
         }
     }
+    if (pipes8()) {
+        // Isotropic mode: D-infinity facet slope (Tarboton) instead of the D8 maximum. The steepest
+        // descent over the 8 triangular facets around the texel has a continuous direction, so
+        // erosion no longer rewards carving exactly along the 8 neighbour directions; it still
+        // uses the centre texel, so odd/even texels stay coupled.
+        drop = dinf_slope(p, n, s.x);
+    }
     let gx = drop;
     let gy = 0.0;
     let g2 = gx * gx + gy * gy;
@@ -412,7 +454,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var loose = s.w;
     if (cap > sed) {
         let b = biome_texel(p);
-        let k = MATS[surface_material(h, loose, gd.y, b)].x * biome_row(b, 2u).y;
+        var k = MATS[surface_material(h, loose, gd.y, b)].x * biome_row(b, 2u).y;
+        if (P.hetero > 0.0) {
+            // Rock heterogeneity: harder and softer patches at ~20-200 m. Without it, the base is
+            // planar below its finest octave (~100 m) and channels run dead straight.
+            let wp = (vec2<f32>(p) + vec2<f32>(0.5)) * P.cell;
+            let hn = 0.6 * valnoise(wp.x / 160.0, wp.y / 160.0, P.seed + 31u) + 0.4 * valnoise(wp.x / 45.0, wp.y / 45.0, P.seed + 37u);
+            k = k * max(1.0 + P.hetero * hn, 0.05);
+        }
         let amt = min(min(P.erosion * k * (cap - sed), P.max_erode), floor_room);
         h = h - amt;
         sed = sed + amt;

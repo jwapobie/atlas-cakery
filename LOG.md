@@ -342,3 +342,15 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
 - Fix: 8-direction pipes (second flux texture, isotropic 0.8/0.2 stencil) plus D∞ momentum splitting. At 4000²: 0.644 with momentum, 0.637 without. Rivers bend smoothly and networks branch diagonally.
 - UI default is now momentum 1 + 8 pipes. 4000²: 13.5 s biome map, 9.7 s alpine (--big). Classic path unchanged (tested).
 - Verified: test.js all green incl. --big. New: isotropy beats classic; classic hash stable across momentum runs.
+
+## 2026-12-04 — CP5.10c: residual 8-axis look → wander (verified)
+- Metrics already near-isotropic after CP5.10b (channel c8 ≈ 0.006 at 4000², classic 0.11), so the leftover "8-axis"
+  look is long *straight* runs: base noise is planar below ~100 m, so water has no reason to turn and the straight
+  run reads as snapped to a grid direction.
+- D∞ (Tarboton facet) slope for erosion when 8 pipes are on, plus isotropic 9-point creep Laplacian in hillslope.
+  Both are correctness fixes; visually negligible on their own.
+- New `micro` (base_height, metres of 45–180 m fbm bumps, world-space) and `hetero` (erode_water, ±fraction
+  erodibility valnoise at 160/45 m). UI defaults micro 5, hetero 0.5; DEFAULT_EROSION/raw bake keep 0 so classic
+  hashes are unchanged. 4000² biome map: channels visibly wander, the straight diagonal runs break up; isotropy
+  unchanged (c8 0.006→0.008), bake 14.4→15.3 s (noise ±0.4).
+- Tests: classic-vs-momentum isotropy test pins micro/hetero 0; new test for micro+hetero finite/deterministic/isotropic.

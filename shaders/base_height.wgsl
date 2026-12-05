@@ -31,6 +31,7 @@ struct BaseHeightParams {
     biome_grid: u32,
     biome_count: u32,
     biome_edge: f32, // seam width as a fraction of a biome cell; 0 = hard step
+    micro: f32, // metres of 30-200 m micro-relief, so slopes are not planar below the base octaves
 };
 
 @group(0) @binding(0) var<uniform> P: BaseHeightParams;
@@ -143,6 +144,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 height = height + w * biome_height(biome_cell(cell), cell, uv, f, r, hills, mask, ramp);
             }
         }
+    }
+
+    if (P.micro > 0.0) {
+        // Micro-relief in world metres (resolution independent): bumps that deflect water on
+        // otherwise planar slopes, so channels wander instead of running dead straight.
+        let wp = uv * P.world_size;
+        let mr = 0.6 * fbm2(wp / 180.0, P.seed + 6007u, 2u, 2.0, 0.5) + 0.4 * fbm2(wp / 45.0, P.seed + 6011u, 2u, 2.0, 0.5);
+        height = height + P.micro * mr;
     }
 
     textureStore(height_out, gid.xy, vec4<f32>(height, 0.0, 0.0, 0.0));

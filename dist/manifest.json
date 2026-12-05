@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-04T15:30:42.588Z",
+  "generatedAt": "2026-12-05T00:42:37.212Z",
   "kernels": {
     "base_height": {
       "entry": "main",
@@ -203,9 +203,16 @@
           "wgslType": "f32",
           "offset": 92,
           "size": 4
+        },
+        {
+          "name": "micro",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 96,
+          "size": 4
         }
       ],
-      "paramsBytes": 96,
+      "paramsBytes": 112,
       "paramSet": null,
       "source": "kernels/base_height.wgsl"
     },
@@ -965,6 +972,13 @@
           "wgslType": "f32",
           "offset": 168,
           "size": 4
+        },
+        {
+          "name": "hetero",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 172,
+          "size": 4
         }
       ],
       "paramsBytes": 176,
@@ -1332,6 +1346,13 @@
           "type": "f32",
           "wgslType": "f32",
           "offset": 168,
+          "size": 4
+        },
+        {
+          "name": "hetero",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 172,
           "size": 4
         }
       ],
@@ -1709,6 +1730,13 @@
           "wgslType": "f32",
           "offset": 168,
           "size": 4
+        },
+        {
+          "name": "hetero",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 172,
+          "size": 4
         }
       ],
       "paramsBytes": 176,
@@ -2063,6 +2091,13 @@
           "wgslType": "f32",
           "offset": 168,
           "size": 4
+        },
+        {
+          "name": "hetero",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 172,
+          "size": 4
         }
       ],
       "paramsBytes": 176,
@@ -2410,6 +2445,13 @@
           "type": "f32",
           "wgslType": "f32",
           "offset": 168,
+          "size": 4
+        },
+        {
+          "name": "hetero",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 172,
           "size": 4
         }
       ],
@@ -2773,6 +2815,13 @@
           "wgslType": "f32",
           "offset": 168,
           "size": 4
+        },
+        {
+          "name": "hetero",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 172,
+          "size": 4
         }
       ],
       "paramsBytes": 176,
@@ -3133,6 +3182,13 @@
           "type": "f32",
           "wgslType": "f32",
           "offset": 168,
+          "size": 4
+        },
+        {
+          "name": "hetero",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 172,
           "size": 4
         }
       ],

@@ -1,4 +1,4 @@
-// Hillslope transport, gather form. Needs grid, erosion_params, noise and material.
+// Hillslope transport, gather form. Needs grid, erosion_params, noise, material and pipes (flag).
 //
 // Two terms on height:
 //   talus slumping: every neighbour pair exchanges max(0, |h_a - h_b| - talus_pair * dist) downhill,
@@ -13,6 +13,9 @@ fn hillslope(st: texture_2d<f32>, gr: texture_2d<f32>, p: vec2<i32>, n: i32, h: 
     var gain = 0.0;
     var loss = 0.0;
     var lap = 0.0;
+    // Isotropic mode (8 pipes): creep uses the isotropic 9-point Laplacian (axis 2/3, diagonal
+    // 1/6) instead of the 4-neighbour one, which smooths x/y-aligned features fastest.
+    let iso = pipes8();
     for (var dy = -1; dy <= 1; dy = dy + 1) {
         for (var dx = -1; dx <= 1; dx = dx + 1) {
             if (dx == 0 && dy == 0) {
@@ -27,8 +30,11 @@ fn hillslope(st: texture_2d<f32>, gr: texture_2d<f32>, p: vec2<i32>, n: i32, h: 
             var d = P.cell;
             if (dx != 0 && dy != 0) {
                 d = P.cell * 1.41421356;
+                if (iso) {
+                    lap = lap + (hn - h) * (1.0 / 6.0);
+                }
             } else {
-                lap = lap + (hn - h);
+                lap = lap + (hn - h) * select(1.0, 2.0 / 3.0, iso);
             }
             if (hn > h) {
                 // Cheap reject first: MATS[0] (loose) has the lowest talus by convention, so if the

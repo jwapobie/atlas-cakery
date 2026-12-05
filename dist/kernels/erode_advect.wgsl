@@ -160,7 +160,8 @@ struct ErosionParams {
     snow_aspect: f32, // metres the snowline drops on fully north-facing (shaded) slopes
     q_ref: f32,
     momentum: f32, // 0 = classic pipes (flux persists in place); 1 = flux carried along the flow (semi-Lagrangian)
-    manning: f32, // Manning bed roughness n (s/m^(1/3)); 0 = off, only flux_damping // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
+    manning: f32,
+    hetero: f32, // +- fraction of erodibility varied by 20-200 m noise (rock heterogeneity); 0 = uniform // Manning bed roughness n (s/m^(1/3)); 0 = off, only flux_damping // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
 };
 
 @group(0) @binding(0) var<uniform> P: ErosionParams;
@@ -343,7 +344,7 @@ fn velocity(flow: vec2<f32>, depth: f32, cell: f32, max_speed: f32) -> vec2<f32>
 
 // ---- end common/pipes.wgsl ----
 // ---- begin common/thermal.wgsl ----
-// Hillslope transport, gather form. Needs grid, erosion_params, noise and material.
+// Hillslope transport, gather form. Needs grid, erosion_params, noise, material and pipes (flag).
 //
 // Two terms on height:
 //   talus slumping: every neighbour pair exchanges max(0, |h_a - h_b| - talus_pair * dist) downhill,
@@ -358,6 +359,9 @@ fn hillslope(st: texture_2d<f32>, gr: texture_2d<f32>, p: vec2<i32>, n: i32, h: 
     var gain = 0.0;
     var loss = 0.0;
     var lap = 0.0;
+    // Isotropic mode (8 pipes): creep uses the isotropic 9-point Laplacian (axis 2/3, diagonal
+    // 1/6) instead of the 4-neighbour one, which smooths x/y-aligned features fastest.
+    let iso = pipes8();
     for (var dy = -1; dy <= 1; dy = dy + 1) {
         for (var dx = -1; dx <= 1; dx = dx + 1) {
             if (dx == 0 && dy == 0) {
@@ -372,8 +376,11 @@ fn hillslope(st: texture_2d<f32>, gr: texture_2d<f32>, p: vec2<i32>, n: i32, h: 
             var d = P.cell;
             if (dx != 0 && dy != 0) {
                 d = P.cell * 1.41421356;
+                if (iso) {
+                    lap = lap + (hn - h) * (1.0 / 6.0);
+                }
             } else {
-                lap = lap + (hn - h);
+                lap = lap + (hn - h) * select(1.0, 2.0 / 3.0, iso);
             }
             if (hn > h) {
                 // Cheap reject first: MATS[0] (loose) has the lowest talus by convention, so if the
