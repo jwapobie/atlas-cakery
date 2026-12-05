@@ -14,7 +14,15 @@ const MAT_LOOSE: u32 = 0u;
 
 fn rock_at(z: f32, warp: f32, b: u32) -> u32 {
     let thick = max(biome_row(b, 2u).x, 0.5);
-    let layer = i32(floor((z + warp) / thick));
+    let zl = (z + warp) / thick;
+    let layer = i32(floor(zl));
+    // Caprock: the top cap fraction of every stratum (the last rock). With strata = plateau step,
+    // each terrace top sits on a hard cap over soft rock: the soft rock erodes back under it and
+    // the cap holds a cliff (how real mesas and canyon walls form).
+    let cap = biome_row(b, 7u).y;
+    if (cap > 0.0 && zl - f32(layer) > 1.0 - cap) {
+        return P.rock_count;
+    }
     let r = f32(hash_u32(bitcast<u32>(layer) ^ (P.seed * 0x9e3779b9u)) >> 8u) * (1.0 / 16777216.0);
     let w0 = biome_row(b, 3u);
     let w1 = biome_row(b, 4u);

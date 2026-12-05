@@ -181,11 +181,13 @@ struct ErosionParams {
 //   row 5: (vegetation material id or 0, min soil depth m, max slope tan, treeline m)
 //   row 6: (min moisture index, max mean water depth m, massif, 0)
 //          massif = height of a dome centred (jittered) in each cell, fraction of amplitude
+//   row 7: (plateau riser sharpness 0..1, cap fraction, tableland height (fraction of amplitude), 0)
+//          cap = top fraction of each stratum that is caprock (the last rock); 0 = none
 //
 // Layout: a biome_grid x biome_grid grid over the map; each cell picks a biome by hash. A pure
 // function of the texel, so every kernel and every level agrees without a biome texture.
 
-const BIOME_ROWS: u32 = 7u;
+const BIOME_ROWS: u32 = 8u;
 
 fn biome_cell(c: vec2<i32>) -> u32 {
     if (P.biome_count <= 1u) {
@@ -226,7 +228,15 @@ const MAT_LOOSE: u32 = 0u;
 
 fn rock_at(z: f32, warp: f32, b: u32) -> u32 {
     let thick = max(biome_row(b, 2u).x, 0.5);
-    let layer = i32(floor((z + warp) / thick));
+    let zl = (z + warp) / thick;
+    let layer = i32(floor(zl));
+    // Caprock: the top cap fraction of every stratum (the last rock). With strata = plateau step,
+    // each terrace top sits on a hard cap over soft rock: the soft rock erodes back under it and
+    // the cap holds a cliff (how real mesas and canyon walls form).
+    let cap = biome_row(b, 7u).y;
+    if (cap > 0.0 && zl - f32(layer) > 1.0 - cap) {
+        return P.rock_count;
+    }
     let r = f32(hash_u32(bitcast<u32>(layer) ^ (P.seed * 0x9e3779b9u)) >> 8u) * (1.0 / 16777216.0);
     let w0 = biome_row(b, 3u);
     let w1 = biome_row(b, 4u);

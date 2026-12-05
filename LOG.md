@@ -368,3 +368,21 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
 - Tried and rejected: unit/half diagonal vector weights and slope-equal conductances (swapped the bias to diagonals
   or axes, and broke momentum-0 isotropy); a (1+cos)² kernel over 8 pipes (still diagonal-heavy).
 - Tests: --big adds the 2048² river-direction check (c8 < 0.1); the 512² surface-slope check is just a sanity bound now.
+
+## 2026-12-04 — CP5.11: mesas with caprock cliffs and carved canyons (verified)
+- jwap: mesa biome has no steep cliff faces and canyons don't look carved. Causes: (1) terrace risers spanned 20% of
+  each 44 m step, so initial "cliffs" were ~45° ramps; (2) strata were random soft rocks, nothing held an edge;
+  (3) creep diffused bare rock, rounding every rim; (4) mesa cells were low, flat and sediment-buried (rain 0.4).
+- New rock `caprock` (last rock, never picked by weights): erodibility 0.12, talus 5 (79°), bedrock creep 0.
+  Materials now carry a bedrock creep factor in MATS .w (1 = old behaviour). Material ids after granite shift by one
+  (path 6, grass 7, forest floor 8, snow 9); index.html uses PATH_MATERIAL, tests updated.
+- BIOME_ROWS 8; row 7 = (plateau riser sharpness, cap fraction, tableland height, 0). Cap: top `cap` fraction of
+  every stratum is caprock (material.wgsl). Hillslope creep is per pair × the higher texel's creep factor unless it
+  has ≥ 0.5 m loose cover; neighbour material is only looked up in cap biomes, so other biomes are bit-identical.
+- Tableland: noise-bent plateau envelope inside each cap cell (base_height), instead of raising the whole cell,
+  which made straight escarpments along the biome grid.
+- Mesa biome: strata 48 = plateau step 48, cap 0.25, sharpness 0.96, plateau 0.9, relief 0.35, table 0.3, rain 0.6.
+  Result: flat-topped tablelands with cap cliffs, scree slopes below and dendritic canyons cut into the tops;
+  >70° texels in a mesa crop 0.14% → 2.3%. Bake time unchanged within noise (4000² ~15 s on the biome map).
+- Tests: material ids, "dry mesas stay bare" now < 1% of snow (a raised tableland catches a few texels at seams),
+  micro/hetero surface-isotropy bound 0.6 (512² noise).

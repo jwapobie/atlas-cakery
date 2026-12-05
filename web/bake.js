@@ -49,6 +49,10 @@ export const MATERIALS = [
 	{ name: 'sandstone', color: [0.72, 0.42, 0.26], erodibility: 0.5, talus: 1.2, abrasion: 0.8 },
 	{ name: 'limestone', color: [0.80, 0.78, 0.70], erodibility: 0.3, talus: 1.6, abrasion: 0.4 },
 	{ name: 'granite', color: [0.55, 0.50, 0.52], erodibility: 0.15, talus: 2.2, abrasion: 0.15 },
+	// Caprock: must stay the LAST rock (material.wgsl puts it at the top of each stratum in biomes
+	// with cap > 0; never picked by rock weights). Hard, near-vertical talus, and bare caprock does
+	// not creep (creep = bedrock creep factor, 1 for every other rock), so rims stay sharp.
+	{ name: 'caprock', color: [0.86, 0.73, 0.52], erodibility: 0.12, talus: 5.0, abrasion: 0.2, creep: 0 },
 	// Special materials come after the rocks: never picked by strata, only set by detail layers.
 	{ name: 'gravel path', color: [0.60, 0.57, 0.50], erodibility: 1.0, talus: 0.8, abrasion: 0.0, special: true },
 	// Vegetation: never in the sim, only set by derive_material's post-sim vegetation rules.
@@ -96,8 +100,9 @@ export const BIOMES = {
 		veg: 'grass', vegSoil: 0.15, vegSlope: 0.7, treeline: 650, vegMoist: 0.9, vegWet: 0.25, massif: 0.8,
 	},
 	mesa: {
-		color: [0.85, 0.45, 0.25], relief: 0.5, ridge: 0.15, plateau: 0.85, plateauStep: 44, base: 0.05, hills: 0.05,
-		rain: 0.4, soil: 0.3, warp: 0.25, strata: 22, cover: 1.0, wind: 2.0, rockWeights: [0, 0.35, 0.5, 0.15, 0],
+		color: [0.85, 0.45, 0.25], relief: 0.35, ridge: 0.15, plateau: 0.9, plateauStep: 48, plateauSharp: 0.96, base: 0.05, table: 0.3, hills: 0.05,
+		cap: 0.25, // top quarter of each 48 m stratum is caprock: terrace tops are capped, soft rock below
+		rain: 0.6, soil: 0.3, warp: 0.25, strata: 48, cover: 1.0, wind: 2.0, rockWeights: [0, 0.35, 0.5, 0.15, 0],
 		veg: 'grass', vegSoil: 0.3, vegSlope: 0.4, treeline: 1e4, vegMoist: 1.4, vegWet: 0.25,
 	},
 	forest: {
@@ -111,14 +116,14 @@ export const BIOMES = {
 		veg: 'grass', vegSoil: 0.2, vegSlope: 0.5, treeline: 1e4, vegMoist: 0.55, vegWet: 0.25,
 	},
 };
-export const BIOME_ROWS = 7;
+export const BIOME_ROWS = 8;
 export const DEFAULT_BIOMES = { grid: 12, edge: 0.3, list: ['mountains', 'mesa', 'forest', 'plains'] };
 
 // The single-biome table that reproduces the classic preset path: neutral multipliers, the
 // noise sliders' ridge/plateau, and the preset's rocks and strata.
 export function singleBiome(noise, rockWeights = PRESETS.alpine.rockWeights, strata = DEFAULT_EROSION.strata_thickness, veg = PRESETS.alpine.veg) {
 	return {
-		relief: 1, ridge: noise.ridge_mix, plateau: noise.plateau, plateauStep: noise.plateau_step, base: 0, hills: 0.05,
+		relief: 1, ridge: noise.ridge_mix, plateau: noise.plateau, plateauStep: noise.plateau_step, plateauSharp: noise.plateau_sharp ?? 0.8, base: 0, hills: 0.05,
 		rain: 1, soil: 1, warp: 1, strata, cover: 1, wind: 1, rockWeights, ...veg,
 	};
 }
@@ -130,7 +135,7 @@ export function materialTable(materials, biomes, vegetation = true) {
 	if (rockCount > 8) throw new Error('at most 8 rock types');
 	const biomeBase = materials.length;
 	const data = new Float32Array((biomeBase + biomes.length * BIOME_ROWS) * 4);
-	materials.forEach((m, i) => data.set([m.erodibility, m.talus, m.abrasion, 0], i * 4));
+	materials.forEach((m, i) => data.set([m.erodibility, m.talus, m.abrasion, m.creep ?? 1], i * 4));
 	biomes.forEach((b, bi) => {
 		const o = (biomeBase + bi * BIOME_ROWS) * 4;
 		data.set([b.relief, b.ridge, b.plateau, b.base], o);
@@ -140,13 +145,15 @@ export function materialTable(materials, biomes, vegetation = true) {
 		if (vegId < 0) throw new Error(`no vegetation material ${b.veg}`);
 		data.set([vegId, b.vegSoil ?? 0, b.vegSlope ?? 0, b.treeline ?? 0], o + 20);
 		data.set([b.vegMoist ?? 0, b.vegWet ?? 0, b.massif ?? 0, 0], o + 24);
-		// Cumulative rock pick weights; the last rock is pinned to 1 so round-off never falls through.
-		let total = 0;
-		for (let i = 1; i <= rockCount; i++) total += b.rockWeights[i] ?? 0;
+		data.set([b.plateauSharp ?? 0.8, b.cap ?? 0, b.table ?? 0, 0], o + 28);
+		// Cumulative rock pick weights; pinned to 1 from the last weighted rock on, so round-off
+		// never falls through to a zero-weight rock (e.g. caprock, the last one).
+		let total = 0, last = 1;
+		for (let i = 1; i <= rockCount; i++) { total += b.rockWeights[i] ?? 0; if ((b.rockWeights[i] ?? 0) > 0) last = i; }
 		let cum = 0;
 		for (let i = 1; i <= rockCount; i++) {
 			cum += (b.rockWeights[i] ?? 0) / (total || 1);
-			data[o + 12 + (i - 1)] = i === rockCount ? 1 : cum;
+			data[o + 12 + (i - 1)] = i >= last ? 1 : cum;
 		}
 	});
 	return { data, rockCount, biomeBase, biomeCount: biomes.length };

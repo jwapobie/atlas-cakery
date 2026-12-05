@@ -102,11 +102,13 @@ fn ridged2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) ->
 //   row 5: (vegetation material id or 0, min soil depth m, max slope tan, treeline m)
 //   row 6: (min moisture index, max mean water depth m, massif, 0)
 //          massif = height of a dome centred (jittered) in each cell, fraction of amplitude
+//   row 7: (plateau riser sharpness 0..1, cap fraction, tableland height (fraction of amplitude), 0)
+//          cap = top fraction of each stratum that is caprock (the last rock); 0 = none
 //
 // Layout: a biome_grid x biome_grid grid over the map; each cell picks a biome by hash. A pure
 // function of the texel, so every kernel and every level agrees without a biome texture.
 
-const BIOME_ROWS: u32 = 7u;
+const BIOME_ROWS: u32 = 8u;
 
 fn biome_cell(c: vec2<i32>) -> u32 {
     if (P.biome_count <= 1u) {
@@ -199,6 +201,21 @@ fn biome_height(b: u32, cell: vec2<i32>, uv: vec2<f32>, f: f32, r: f32, hills: f
         relief = relief + massif * env * (0.25 + rm);
     }
 
+    // Tableland: a raised plateau with an irregular (noise-bent) outline inside the cell, falling
+    // to zero before the cell edge. Raising the whole cell instead made its seams straight
+    // escarpments along the biome grid. The terracing below then cuts cliffs along its contours.
+    let table = biome_row(b, 7u).z;
+    if (table > 0.0) {
+        let hc = hash_cell(cell.x, cell.y, P.seed ^ 0x7ab1u);
+        let jit = (vec2<f32>(f32(hc & 0xffffu), f32(hc >> 16u)) / 65535.0 - vec2<f32>(0.5)) * 0.3;
+        let centre = (vec2<f32>(cell) + vec2<f32>(0.5) + jit) / f32(P.biome_grid);
+        let d = length(uv - centre) * f32(P.biome_grid) / 0.8;
+        let pm = uv * f32(P.biome_grid) * 3.0 + vec2<f32>(f32(cell.x) * 1.91, f32(cell.y) * 0.73);
+        let wob = fbm2(pm, P.seed + 977u, 4u, 2.0, 0.5);
+        let env = 1.0 - smoothstep(0.55, 0.95, d + 0.45 * wob);
+        relief = relief + table * env;
+    }
+
     // Regional tilt: the whole field falls toward the edge the tilt direction points at, so most
     // noise basins open toward that coast and drainage reaches the map edge.
     var height = (relief + P.tilt * ramp) * P.amplitude;
@@ -208,7 +225,7 @@ fn biome_height(b: u32, cell: vec2<i32>, uv: vec2<f32>, f: f32, r: f32, hills: f
         let st = max(r1.x, 0.5);
         let q = height / st;
         let fl = floor(q);
-        let riser = smoothstep(P.plateau_sharp, 1.0, q - fl);
+        let riser = smoothstep(biome_row(b, 7u).x, 1.0, q - fl);
         height = mix(height, (fl + riser) * st, r0.z);
     }
     return height;

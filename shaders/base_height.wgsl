@@ -74,6 +74,21 @@ fn biome_height(b: u32, cell: vec2<i32>, uv: vec2<f32>, f: f32, r: f32, hills: f
         relief = relief + massif * env * (0.25 + rm);
     }
 
+    // Tableland: a raised plateau with an irregular (noise-bent) outline inside the cell, falling
+    // to zero before the cell edge. Raising the whole cell instead made its seams straight
+    // escarpments along the biome grid. The terracing below then cuts cliffs along its contours.
+    let table = biome_row(b, 7u).z;
+    if (table > 0.0) {
+        let hc = hash_cell(cell.x, cell.y, P.seed ^ 0x7ab1u);
+        let jit = (vec2<f32>(f32(hc & 0xffffu), f32(hc >> 16u)) / 65535.0 - vec2<f32>(0.5)) * 0.3;
+        let centre = (vec2<f32>(cell) + vec2<f32>(0.5) + jit) / f32(P.biome_grid);
+        let d = length(uv - centre) * f32(P.biome_grid) / 0.8;
+        let pm = uv * f32(P.biome_grid) * 3.0 + vec2<f32>(f32(cell.x) * 1.91, f32(cell.y) * 0.73);
+        let wob = fbm2(pm, P.seed + 977u, 4u, 2.0, 0.5);
+        let env = 1.0 - smoothstep(0.55, 0.95, d + 0.45 * wob);
+        relief = relief + table * env;
+    }
+
     // Regional tilt: the whole field falls toward the edge the tilt direction points at, so most
     // noise basins open toward that coast and drainage reaches the map edge.
     var height = (relief + P.tilt * ramp) * P.amplitude;
@@ -83,7 +98,7 @@ fn biome_height(b: u32, cell: vec2<i32>, uv: vec2<f32>, f: f32, r: f32, hills: f
         let st = max(r1.x, 0.5);
         let q = height / st;
         let fl = floor(q);
-        let riser = smoothstep(P.plateau_sharp, 1.0, q - fl);
+        let riser = smoothstep(biome_row(b, 7u).x, 1.0, q - fl);
         height = mix(height, (fl + riser) * st, r0.z);
     }
     return height;

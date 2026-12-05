@@ -107,7 +107,7 @@
 import * as THREE from 'three/webgpu';
 import { Fn, uv, positionLocal, vec3, vec4, ivec2, vec2, float, texture, uniform, normalize, clamp, round, mix, smoothstep, select, step } from 'three/tsl';
 import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/controls/OrbitControls.js';
-import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION, MATERIALS, PRESETS, LAYERS, DEFAULT_LAYERS, BIOMES, DEFAULT_BIOMES } from './bake.js';
+import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION, MATERIALS, PRESETS, LAYERS, DEFAULT_LAYERS, BIOMES, DEFAULT_BIOMES, PATH_MATERIAL } from './bake.js';
 
 const $ = (id) => document.getElementById(id);
 const statsEl = $('stats');
@@ -619,7 +619,7 @@ async function updateDetail() {
     let bad = 0, pathTexels = 0;
     for (let i = 0; i < tile.res * tile.res; i++) {
       if (!Number.isFinite(data[i * 4])) bad++;
-      if (data[i * 4 + 1] === 5) pathTexels++;
+      if (data[i * 4 + 1] === PATH_MATERIAL) pathTexels++;
     }
     detail.stats = { gpuMs, worldMs, ms: performance.now() - t0, tile, volumes: volumes.length, bad, pathTexels, hash: hashFloat32(data) };
     window.__tf.detail = detail.stats;
