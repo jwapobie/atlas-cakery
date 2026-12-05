@@ -1,5 +1,6 @@
 // Aeolian transport, pass 1: how much material leaves each texel this wind step.
 //
+//   wind     = local wind field (direction + strength, common/wind.wgsl)
 //   exposure = max(0, 1 + wind_shelter_slope * dot(grad h, wind))   windward slopes catch more wind
 //   shelter  = clamp(1 - (h_upwind - h) / (hop * cell), 0, 1)      lee of a ridge is calm
 //   lift     = min(L, wind_lift * exposure * shelter)               loose material only
@@ -140,8 +141,8 @@ struct ErosionParams {
     creep: f32,
     strata_thickness: f32,
     loose_min: f32,
-    wind_dir_x: f32,
-    wind_dir_y: f32,
+    wind_turb: f32, // wind field turbulence, max rotation of the inward direction in units of pi
+    wind_inertia: f32, // wind field, share of the wind carried from upwind per iteration (0..1)
     wind_lift: f32,
     wind_hop: f32,
     wind_shelter: f32,
@@ -161,6 +162,10 @@ struct ErosionParams {
     momentum: f32, // 0 = classic pipes (flux persists in place); 1 = flux carried along the flow (semi-Lagrangian)
     manning: f32,
     hetero: f32, // +- fraction of erodibility varied by 20-200 m noise (rock heterogeneity); 0 = uniform // Manning bed roughness n (s/m^(1/3)); 0 = off, only flux_damping // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
+    wind_res: u32, // wind field grid size (coarse, fixed for all levels)
+    wind_moist: f32, // 0 = rain ignores the wind's moisture, 1 = rain times the wind's rain factor
+    wind_oro: f32, // orographic rain, x(1 + wind_oro x climb tan) on windward slopes
+    wind_rain_base: f32, // moisture lost per coarse wind texel travelled on flat ground
 };
 
 @group(0) @binding(0) var<uniform> P: ErosionParams;
@@ -183,6 +188,8 @@ struct ErosionParams {
 //   row 7: (plateau riser sharpness 0..1, cap fraction, tableland height (fraction of amplitude), 0)
 //          cap = top fraction of each stratum that is caprock (the last rock); 0 = none
 //
+// Meta row (biome_base - 1): outer ring biome and interior plateau lift, see biome_cell.
+//
 // Layout: Voronoi cells. Each square of a biome_grid x biome_grid lattice holds one seed point
 // (jittered by hash, anywhere in its square but 5% from the edges); a texel belongs to its
 // nearest seed, and the seed's lattice square picks the biome by hash. A pure function of the
@@ -194,9 +201,24 @@ const BIOME_ROWS: u32 = 8u;
 // hillslope kernel skips reading every neighbour's biome.
 const FLAG_CAP_BIOMES: u32 = 1u;
 
+// Meta row just before the biome rows: (outer biome id + 1 or 0, interior lift, outer radius, 0).
+fn biome_meta() -> vec4<f32> {
+    return MATS[P.biome_base - 1u];
+}
+
 fn biome_cell(c: vec2<i32>) -> u32 {
     if (P.biome_count <= 1u) {
         return 0u;
+    }
+    let bm = biome_meta();
+    if (bm.x > 0.5) {
+        // Outer ring: cells whose seed lies outside the circle get the outer biome (the last);
+        // the rest pick among the others.
+        let su = biome_seed(c) / f32(P.biome_grid);
+        if (length(su - vec2<f32>(0.5)) > bm.z) {
+            return u32(bm.x - 0.5);
+        }
+        return hash_cell(c.x, c.y, P.seed ^ 0xb1e3u) % (P.biome_count - 1u);
     }
     return hash_cell(c.x, c.y, P.seed ^ 0xb1e3u) % P.biome_count;
 }
@@ -299,11 +321,53 @@ fn surface_material(h: f32, l: f32, warp: f32, b: u32) -> u32 {
 }
 
 // ---- end common/material.wgsl ----
+// ---- begin common/wind.wgsl ----
+// Wind field lookup. Needs erosion_params.wgsl (P.size, P.wind_res).
+//
+// The wind lives on a fixed coarse grid (P.wind_res², written by wind_field.wgsl): per texel
+// (wind vector, |v| <= ~1 in units of the full wind strength; moisture carried 0..1; rain factor).
+// Rain factor = local rain-out relative to saturated air on flat ground, so 1 at the wet map edge,
+// > 1 where air is forced uphill, < 1 in rain shadows and the dried-out interior.
+// Fine kernels sample it bilinearly at their texel.
+
+fn wind_at(wt: texture_2d<f32>, p: vec2<i32>) -> vec4<f32> {
+    let r = i32(P.wind_res);
+    let uv = (vec2<f32>(p) + vec2<f32>(0.5)) / f32(P.size);
+    let q = uv * f32(r) - vec2<f32>(0.5);
+    let f = floor(q);
+    let a = q - f;
+    let i = vec2<i32>(f);
+    let lo = vec2<i32>(0);
+    let hi = vec2<i32>(r - 1);
+    let w00 = textureLoad(wt, clamp(i, lo, hi), 0);
+    let w10 = textureLoad(wt, clamp(i + vec2<i32>(1, 0), lo, hi), 0);
+    let w01 = textureLoad(wt, clamp(i + vec2<i32>(0, 1), lo, hi), 0);
+    let w11 = textureLoad(wt, clamp(i + vec2<i32>(1, 1), lo, hi), 0);
+    return mix(mix(w00, w10, a.x), mix(w01, w11, a.x), a.y);
+}
+
+// Rain multiplier from the wind's moisture, blended in by P.wind_moist (0 = off). Floored at
+// 0.1: even the driest lee gets the odd storm, and zero rain would freeze erosion entirely.
+fn wind_rain(w: vec4<f32>) -> f32 {
+    return mix(1.0, max(w.w, 0.1), P.wind_moist);
+}
+
+// Unit wind direction (falls back to +x in dead calm) and strength.
+fn wind_dir(w: vec4<f32>) -> vec2<f32> {
+    let l = length(w.xy);
+    if (l < 1e-4) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    return w.xy / l;
+}
+
+// ---- end common/wind.wgsl ----
 
 @group(0) @binding(1) var state_in: texture_2d<f32>;
 @group(0) @binding(2) var ground: texture_2d<f32>;
 @group(0) @binding(3) var<storage, read> MATS: array<vec4<f32>>;
 @group(0) @binding(4) var lift_out: texture_storage_2d<rg32float, write>;
+@group(0) @binding(5) var wind: texture_2d<f32>; // wind field (coarse), see common/wind.wgsl
 
 fn h_at(q: vec2<i32>, n: i32) -> f32 {
     return textureLoad(state_in, clamp_grid(q, n), 0).x;
@@ -321,19 +385,22 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(lift_out, p, vec4<f32>(0.0));
         return;
     }
-    let wind = vec2<f32>(P.wind_dir_x, P.wind_dir_y);
+    // Local wind from the wind field: direction for exposure and shelter, strength scales lift.
+    let wf = wind_at(wind, p);
+    let wdir = wind_dir(wf);
+    let wspeed = length(wf.xy);
     let gx = (h_at(p + DIR_R, n) - h_at(p + DIR_L, n)) / (2.0 * P.cell);
     let gy = (h_at(p + DIR_B, n) - h_at(p + DIR_T, n)) / (2.0 * P.cell);
-    let along = dot(vec2<f32>(gx, gy), wind); // > 0: ground rises into the wind (windward)
+    let along = dot(vec2<f32>(gx, gy), wdir); // > 0: ground rises into the wind (windward)
     let exposure = max(0.0, 1.0 + 4.0 * along);
 
     // One upwind sample a hop away: if it is higher than us, we are in its lee.
-    let up = vec2<i32>(round(vec2<f32>(p) - wind * P.wind_hop * 2.0));
+    let up = vec2<i32>(round(vec2<f32>(p) - wdir * P.wind_hop * 2.0));
     let rise = h_at(up, n) - s.x;
     let shelter = clamp(1.0 - rise / (P.wind_shelter * P.wind_hop * 2.0 * P.cell), 0.0, 1.0);
 
     let b = ground_biome(ground, p);
-    let wmul = biome_row(b, 2u).z;
+    let wmul = biome_row(b, 2u).z * wspeed;
     let loose = min(s.w, P.wind_lift * wmul * exposure * shelter);
     var abrade = 0.0;
     if (s.w <= P.loose_min) {

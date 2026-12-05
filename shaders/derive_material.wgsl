@@ -21,12 +21,14 @@
 //#include "common/erosion_params.wgsl"
 //#include "common/biome.wgsl"
 //#include "common/material.wgsl"
+//#include "common/wind.wgsl"
 
 @group(0) @binding(1) var state_in: texture_2d<f32>;
 @group(0) @binding(2) var ground: texture_2d<f32>;
 @group(0) @binding(3) var<storage, read> MATS: array<vec4<f32>>;
 @group(0) @binding(4) var moist: texture_2d<f32>; // (sum water depth, sum discharge) over the samples
 @group(0) @binding(5) var mat_out: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(6) var wind: texture_2d<f32>; // wind field: rain factor scales moisture
 
 fn h_at(q: vec2<i32>, n: i32) -> f32 {
     return textureLoad(state_in, clamp_grid(q, n), 0).x;
@@ -56,7 +58,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let p = vec2<i32>(gid.xy);
     let n = i32(P.size);
     let s = textureLoad(state_in, p, 0);
-    let g = textureLoad(ground, p, 0);
+    var g = textureLoad(ground, p, 0);
+    g.x = g.x * wind_rain(wind_at(wind, p)); // rain multiplier incl. the wind's moisture
     let b = ground_biome(ground, p);
     var m = surface_material(s.x, s.w, g.y, b);
 

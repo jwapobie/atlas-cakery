@@ -141,8 +141,8 @@ struct ErosionParams {
     creep: f32,
     strata_thickness: f32,
     loose_min: f32,
-    wind_dir_x: f32,
-    wind_dir_y: f32,
+    wind_turb: f32, // wind field turbulence, max rotation of the inward direction in units of pi
+    wind_inertia: f32, // wind field, share of the wind carried from upwind per iteration (0..1)
     wind_lift: f32,
     wind_hop: f32,
     wind_shelter: f32,
@@ -162,6 +162,10 @@ struct ErosionParams {
     momentum: f32, // 0 = classic pipes (flux persists in place); 1 = flux carried along the flow (semi-Lagrangian)
     manning: f32,
     hetero: f32, // +- fraction of erodibility varied by 20-200 m noise (rock heterogeneity); 0 = uniform // Manning bed roughness n (s/m^(1/3)); 0 = off, only flux_damping // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
+    wind_res: u32, // wind field grid size (coarse, fixed for all levels)
+    wind_moist: f32, // 0 = rain ignores the wind's moisture, 1 = rain times the wind's rain factor
+    wind_oro: f32, // orographic rain, x(1 + wind_oro x climb tan) on windward slopes
+    wind_rain_base: f32, // moisture lost per coarse wind texel travelled on flat ground
 };
 
 @group(0) @binding(0) var<uniform> P: ErosionParams;
@@ -184,6 +188,8 @@ struct ErosionParams {
 //   row 7: (plateau riser sharpness 0..1, cap fraction, tableland height (fraction of amplitude), 0)
 //          cap = top fraction of each stratum that is caprock (the last rock); 0 = none
 //
+// Meta row (biome_base - 1): outer ring biome and interior plateau lift, see biome_cell.
+//
 // Layout: Voronoi cells. Each square of a biome_grid x biome_grid lattice holds one seed point
 // (jittered by hash, anywhere in its square but 5% from the edges); a texel belongs to its
 // nearest seed, and the seed's lattice square picks the biome by hash. A pure function of the
@@ -195,9 +201,24 @@ const BIOME_ROWS: u32 = 8u;
 // hillslope kernel skips reading every neighbour's biome.
 const FLAG_CAP_BIOMES: u32 = 1u;
 
+// Meta row just before the biome rows: (outer biome id + 1 or 0, interior lift, outer radius, 0).
+fn biome_meta() -> vec4<f32> {
+    return MATS[P.biome_base - 1u];
+}
+
 fn biome_cell(c: vec2<i32>) -> u32 {
     if (P.biome_count <= 1u) {
         return 0u;
+    }
+    let bm = biome_meta();
+    if (bm.x > 0.5) {
+        // Outer ring: cells whose seed lies outside the circle get the outer biome (the last);
+        // the rest pick among the others.
+        let su = biome_seed(c) / f32(P.biome_grid);
+        if (length(su - vec2<f32>(0.5)) > bm.z) {
+            return u32(bm.x - 0.5);
+        }
+        return hash_cell(c.x, c.y, P.seed ^ 0xb1e3u) % (P.biome_count - 1u);
     }
     return hash_cell(c.x, c.y, P.seed ^ 0xb1e3u) % P.biome_count;
 }

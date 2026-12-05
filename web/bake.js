@@ -22,7 +22,12 @@ export const DEFAULT_EROSION = {
 	thermal_rate: 0.5,
 	strata_thickness: 40, // m per rock layer
 	loose_min: 0.3, // m of loose material before the surface counts as sediment
-	wind_angle_deg: 20, // direction the wind blows *toward*, degrees from +x
+	// Wind field (wind_field.wgsl): air flows in from the map edge toward the centre.
+	wind_turb: 0.35, // turbulence: max rotation of the inward direction, x pi
+	wind_inertia: 0.8, // share of the wind carried from upwind per iteration: deflections persist downwind
+	wind_moist: 1.0, // 0 = rain ignores the wind's moisture; 1 = rain x the wind's rain factor
+	wind_oro: 4.0, // orographic rain: x(1 + this x climb tan) on windward slopes, lee dries by half that
+	wind_rain_base: 0.002, // moisture lost per coarse wind texel on flat ground (256 texels across)
 	wind_lift: 0.01, // m lifted per wind step at full exposure
 	wind_hop: 1.5, // texels per wind step
 	wind_shelter: 1.0, // lee shelter: rise of hop*cell*this fully shelters
@@ -30,7 +35,7 @@ export const DEFAULT_EROSION = {
 	wet_limit: 0.05, // m of water above which ground does not blow
 	creep_kappa: 0.3, // hillslope diffusivity, m²/s; host converts to the per-step 'creep' = kappa*dt/cell²
 	riparian: 30, // m: how far river moisture reaches sideways for vegetation
-	snow_line: 600, // m at rain multiplier 1; drops snow_moist m per +1 rain mult, snow_aspect m on north faces
+	snow_line: 800, // m at rain multiplier 1; drops snow_moist m per +1 rain mult, snow_aspect m on north faces
 	snow_moist: 250,
 	snow_slope: 1.2, // tan (~50°): steeper faces shed snow
 	snow_aspect: 80,
@@ -110,6 +115,13 @@ export const BIOMES = {
 		rain: 1.2, soil: 2.0, warp: 1.0, strata: 40, cover: 0.35, wind: 0.05, rockWeights: [0, 0.5, 0.1, 0.4, 0],
 		veg: 'forest floor', vegSoil: 0.3, vegSlope: 0.9, treeline: 1e4, vegMoist: 0.6, vegWet: 0.25,
 	},
+	// Outer ring (DEFAULT_BIOMES.outer): every cell whose seed lies outside the inscribed circle.
+	// Low, gently rolling grassland around the raised interior; not meant to be interesting.
+	lowlands: {
+		color: [0.55, 0.75, 0.45], relief: 0.04, ridge: 0.0, plateau: 0, plateauStep: 44, base: -0.02, hills: 0.08,
+		rain: 0.9, soil: 1.5, warp: 1.0, strata: 40, cover: 0.5, wind: 0.6, rockWeights: [0, 0.5, 0.4, 0.1, 0],
+		veg: 'grass', vegSoil: 0.1, vegSlope: 0.8, treeline: 1e4, vegMoist: 0.3, vegWet: 0.4,
+	},
 	plains: {
 		color: [0.80, 0.80, 0.35], relief: 0.08, ridge: 0.0, plateau: 0, plateauStep: 44, base: 0.0, hills: 0.1,
 		rain: 0.8, soil: 1.5, warp: 1.0, strata: 40, cover: 0.6, wind: 0.5, rockWeights: [0, 0.4, 0.5, 0.1, 0],
@@ -117,7 +129,10 @@ export const BIOMES = {
 	},
 };
 export const BIOME_ROWS = 8;
-export const DEFAULT_BIOMES = { grid: 12, edge: 0.3, list: ['mountains', 'mesa', 'forest', 'plains'] };
+// outer: biome for every cell whose seed is outside the circle of `radius` (uv) around the map
+// centre; it must be the last in the list (the rest are picked by hash). lift: the interior
+// biomes sit this much higher (fraction of amplitude), so the map is a plateau over lowlands.
+export const DEFAULT_BIOMES = { grid: 12, edge: 0.3, list: ['mountains', 'mesa', 'forest', 'plains', 'lowlands'], outer: 'lowlands', radius: 0.5, lift: 0.2 };
 
 // The single-biome table that reproduces the classic preset path: neutral multipliers, the
 // noise sliders' ridge/plateau, and the preset's rocks and strata.
@@ -128,13 +143,18 @@ export function singleBiome(noise, rockWeights = PRESETS.alpine.rockWeights, str
 	};
 }
 
-// Material + biome table, one storage buffer: material rows (erodibility, talus, abrasion, 0),
-// then BIOME_ROWS rows per biome. Returns { data, rockCount, biomeBase, biomeCount }.
-export function materialTable(materials, biomes, vegetation = true) {
+// Material + biome table, one storage buffer: material rows (erodibility, talus, abrasion, creep),
+// one biome meta row (outer biome id + 1 or 0, interior lift, outer radius, 0), then BIOME_ROWS
+// rows per biome. meta = { outer (index, last), lift, radius } or null.
+export function materialTable(materials, biomes, vegetation = true, meta = null) {
 	const rockCount = materials.filter((m, i) => i > 0 && !m.special).length;
 	if (rockCount > 8) throw new Error('at most 8 rock types');
-	const biomeBase = materials.length;
+	const biomeBase = materials.length + 1;
 	const data = new Float32Array((biomeBase + biomes.length * BIOME_ROWS) * 4);
+	if (meta && meta.outer >= 0) {
+		if (meta.outer !== biomes.length - 1) throw new Error('the outer biome must be last in the list');
+		data.set([meta.outer + 1, meta.lift ?? 0, meta.radius ?? 0.5, 0], (biomeBase - 1) * 4);
+	}
 	materials.forEach((m, i) => data.set([m.erodibility, m.talus, m.abrasion, m.creep ?? 1], i * 4));
 	biomes.forEach((b, bi) => {
 		const o = (biomeBase + bi * BIOME_ROWS) * 4;
@@ -200,7 +220,11 @@ export const DEFAULT_BAKE = {
 	fillEps: 0.002, // m/m. Minimum gradient on filled flats so they drain toward the outlet
 	fillCheck: 64, // iterations between convergence checks
 	chunkSteps: 50, // steps per submit
-	windEvery: 8, // hydraulic steps per wind step
+	windEvery: 8, // hydraulic steps per wind step (and per wind field update)
+	windRes: 256, // wind field grid, fixed for every level (31 m texels on the 8 km map)
+	windInit: 512, // wind field iterations before the first level (moisture crosses the map in ~200)
+	windLevelInit: 32, // ... before each later level (terrain detail changed)
+	windIters: 2, // ... per wind step during the sim (even: the result always ends in W[0])
 	momentumLevels: 3, // momentum only on the finest N levels (coarse levels cannot resolve channels anyway)
 	moistEvery: 8, // finest-level steps per moisture sample (vegetation); 12 samples over the last level
 	initialSoil: 1.0, // m of loose material everywhere at the start
@@ -301,7 +325,8 @@ export class Baker {
 	// biome built from the noise sliders (the classic single-preset bake).
 	table(noise, materials = MATERIALS, biomes = null, rockWeights, strata, veg, vegetation = true) {
 		const list = biomes?.list ?? [singleBiome(noise, rockWeights, strata, veg)];
-		const t = materialTable(materials, list, vegetation);
+		const meta = biomes?.outer ? { outer: biomes.list.indexOf(biomes.outer), lift: biomes.lift, radius: biomes.radius } : null;
+		const t = materialTable(materials, list, vegetation, meta);
 		const buf = this.device.createBuffer({ label: 'materials+biomes', size: t.data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
 		this.device.queue.writeBuffer(buf, 0, t.data);
 		const bp = { biome_base: t.biomeBase, biome_grid: biomes ? biomes.grid : 1, biome_count: t.biomeCount };
@@ -378,7 +403,8 @@ export class Baker {
 		const noise = cfg.noise;
 		const mats = this.table(noise, cfg.materials ?? MATERIALS, cfg.biomes ?? null, cfg.rockWeights ?? PRESETS.alpine.rockWeights, E.strata_thickness, cfg.veg ?? PRESETS.alpine.veg, cfg.vegetation ?? true);
 		const matsBuf = mats.buf;
-		const windAng = ((E.wind_angle_deg ?? 0) * Math.PI) / 180;
+		// Wind field, shared by all levels: ping-pong pair, updates always end in W[0].
+		const W = [this.tex('wind a', B.windRes, 'rgba32float'), this.tex('wind b', B.windRes, 'rgba32float')];
 
 		const levels = [];
 		for (let i = B.levels - 1; i >= 0; i--) levels.push(Math.max(32, Math.round(N / 2 ** i)));
@@ -388,6 +414,7 @@ export class Baker {
 		const dummyR = this.tex('dummy r', 1, 'r32float');
 		const dummyRG = this.tex('dummy rg', 1, 'rg32float');
 		let fluxKeep = null;
+		let windKeep = null;
 		let moist = null; // finest level: [a, b] rg32float sums of (water, discharge)
 
 		const timings = [];
@@ -460,7 +487,7 @@ export class Baker {
 				moist_norm: moistSamples ? 1 / moistSamples : 0,
 				...(li < levels.length - B.momentumLevels ? { momentum: 0, manning: 0 } : {}),
 				snow_material: cfg.snow === false ? 0 : Math.max(0, (cfg.materials ?? MATERIALS).findIndex((m) => m.name === 'snow')),
-				wind_dir_x: Math.cos(windAng), wind_dir_y: Math.sin(windAng),
+				wind_res: B.windRes,
 			});
 			if (lastParams) lastParams.destroy();
 			lastParams = ep;
@@ -469,14 +496,26 @@ export class Baker {
 			// Bind groups for both state parities a and both flux parities b (F[b] -> F[1-b]).
 			const hyd = [0, 1].map((a) => [0, 1].map((b) => ({
 				flux: this.bind('erode_flux', [ep, S[a], F[b], FD[b], vel, F[1 - b], FD[1 - b]]),
-				water: this.bind('erode_water', [ep, S[a], F[1 - b], FD[1 - b], ground, matsBuf, S[1 - a]]),
+				water: this.bind('erode_water', [ep, S[a], F[1 - b], FD[1 - b], ground, matsBuf, S[1 - a], W[0]]),
 				advect: this.bind('erode_advect', [ep, S[1 - a], F[1 - b], FD[1 - b], ground, matsBuf, S[a], vel]),
 			})));
 			const wind = [0, 1].map((a) => ({
-				lift: this.bind('wind_lift', [ep, S[a], ground, matsBuf, lift]),
-				settle: this.bind('wind_settle', [ep, S[a], lift, S[1 - a]]),
+				lift: this.bind('wind_lift', [ep, S[a], ground, matsBuf, lift, W[0]]),
+				settle: this.bind('wind_settle', [ep, S[a], lift, S[1 - a], W[0]]),
+				field: [this.bind('wind_field', [ep, S[a], W[0], W[1]]), this.bind('wind_field', [ep, S[a], W[1], W[0]])],
 			}));
 			const windOn = B.windEvery > 0 && E.wind_lift > 0;
+			const windField = (pass, a, iters) => {
+				for (let k = 0; k < iters; k++) this.dispatch(pass, 'wind_field', wind[a].field[k & 1], B.windRes);
+			};
+			{
+				// Settle the wind (and its moisture) over this level's terrain before the sim starts.
+				const enc = d.createCommandEncoder();
+				const pass = enc.beginComputePass();
+				windField(pass, 0, li === 0 ? B.windInit : B.windLevelInit);
+				pass.end();
+				d.queue.submit([enc.finish()]);
+			}
 			let a = 0, b = 0, windSteps = 0;
 			for (let s = 0; s < steps[li]; ) {
 				const chunk = Math.min(B.chunkSteps, steps[li] - s);
@@ -488,6 +527,7 @@ export class Baker {
 					this.dispatch(pass, 'erode_water', g.water, n);
 					this.dispatch(pass, 'erode_advect', g.advect, n);
 					b = 1 - b;
+					if (B.windEvery > 0 && (s + c + 1) % B.windEvery === 0) windField(pass, a, B.windIters);
 					if (windOn && (s + c + 1) % B.windEvery === 0) {
 						this.dispatch(pass, 'wind_lift', wind[a].lift, n);
 						this.dispatch(pass, 'wind_settle', wind[a].settle, n);
@@ -524,7 +564,7 @@ export class Baker {
 		{
 			const enc = d.createCommandEncoder();
 			const pass = enc.beginComputePass();
-			this.dispatch(pass, 'derive_material', this.bind('derive_material', [lastParams, prev.state, ground, matsBuf, moist ?? dummyRG, matTex]), N);
+			this.dispatch(pass, 'derive_material', this.bind('derive_material', [lastParams, prev.state, ground, matsBuf, moist ?? dummyRG, matTex, W[0]]), N);
 			pass.end();
 			d.queue.submit([enc.finish()]);
 		}
@@ -532,6 +572,8 @@ export class Baker {
 		await d.queue.onSubmittedWorkDone();
 		lastParams.destroy();
 		ground.destroy();
+		if (cfg.keepWind) windKeep = W[0]; else W[0].destroy();
+		W[1].destroy();
 		matsBuf.destroy();
 		dummy.destroy();
 		dummyR.destroy();
@@ -539,7 +581,7 @@ export class Baker {
 		prev.base.destroy();
 		const moistTex = moist;
 		if (moistTex && !cfg.keepMoist) moistTex.destroy();
-		return { stateTex: prev.state, matTex, moistTex: cfg.keepMoist ? moistTex : null, flux: fluxKeep, size: N, timings, gpuMs: performance.now() - t0 };
+		return { stateTex: prev.state, matTex, moistTex: cfg.keepMoist ? moistTex : null, flux: fluxKeep, wind: windKeep, size: N, timings, gpuMs: performance.now() - t0 };
 	}
 
 	// World layer mask (rgba16float): (rock w, cliff w, path w, path target delta). One per cache.

@@ -85,6 +85,13 @@ fn biome_height(b: u32, cell: vec2<i32>, uv: vec2<f32>, f: f32, r: f32, hills: f
         relief = relief + table * env;
     }
 
+    // Plateau: with an outer ring biome, every other biome is lifted, so the interior stands
+    // over the lowlands and the ring's Voronoi border becomes an escarpment.
+    let bm = biome_meta();
+    if (bm.x > 0.5 && b != u32(bm.x - 0.5)) {
+        relief = relief + bm.y;
+    }
+
     // Regional tilt: the whole field falls toward the edge the tilt direction points at, so most
     // noise basins open toward that coast and drainage reaches the map edge.
     var height = (relief + P.tilt * ramp) * P.amplitude;

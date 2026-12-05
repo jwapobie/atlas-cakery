@@ -56,8 +56,10 @@
     <select id="preset"><option value="alpine" selected>alpine</option><option value="mesa">mesa</option><option value="biomes">biome cells</option></select></div>
   <div class="row"><label>biome cells</label><input id="bgrid" type="range" min="2" max="24" step="1" value="12"><span class="val" id="bgridv">12</span></div>
   <div class="row"><label>biome seam</label><input id="bedge" type="range" min="0" max="1" step="0.05" value="0.3"><span class="val" id="bedgev">0.3</span></div>
+  <div class="row"><label>plateau lift</label><input id="plift" type="range" min="0" max="0.5" step="0.025" value="0.2"><span class="val" id="pliftv">0.2</span></div>
   <div class="row"><label>show biomes</label><input id="bshow" type="checkbox"><span class="val"></span></div>
-  <div class="row"><label>wind dir °</label><input id="wdir" type="range" min="0" max="355" step="5" value="20"><span class="val" id="wdirv">20</span></div>
+  <div class="row"><label>wind turbulence</label><input id="wturb" type="range" min="0" max="1" step="0.05" value="0.35"><span class="val" id="wturbv">0.35</span></div>
+  <div class="row"><label>wind moisture</label><input id="wmoist" type="range" min="0" max="1" step="0.05" value="1"><span class="val" id="wmoistv">1</span></div>
   <div class="row"><label>wind ×</label><input id="wmul" type="range" min="0" max="4" step="0.25" value="1"><span class="val" id="wmulv">1</span></div>
   <div class="row"><label>erosion</label><input id="ero" type="checkbox" checked><span class="val"></span></div>
   <div class="row"><label>sim steps ×</label><input id="stepx" type="range" min="0.25" max="4" step="0.25" value="1"><span class="val" id="stepxv">1</span></div>
@@ -71,7 +73,7 @@
   <div class="row"><label>pit fill m</label><input id="filld" type="range" min="0" max="60" step="1" value="15"><span class="val" id="filldv">15</span></div>
   <div class="row"><label>vegetation</label><input id="veg" type="checkbox" checked><span class="val"></span></div>
   <div class="row"><label>snow</label><input id="snow" type="checkbox" checked><span class="val"></span></div>
-  <div class="row"><label>snowline m</label><input id="snowl" type="range" min="200" max="1600" step="10" value="600"><span class="val" id="snowlv">600</span></div>
+  <div class="row"><label>snowline m</label><input id="snowl" type="range" min="200" max="1600" step="10" value="800"><span class="val" id="snowlv">800</span></div>
   <div class="row"><label>show water</label><input id="showw" type="checkbox" checked><span class="val"></span></div>
   <button id="go">Rebake</button>
   <h1 style="margin-top:12px">Realtime layers</h1>
@@ -154,7 +156,9 @@ const cfg = {
   plateau: 0,
   plateauStep: 44,
   plateauSharp: 0.8,
-  windDir: 20,
+  windTurb: 0.35,       // wind field turbulence
+  windMoist: 1,         // how much the wind's moisture shapes rain
+  plateauLift: 0.2,     // biome cells: interior height over the outer lowlands, x amplitude
   windMul: 1,
   showWater: true,
 };
@@ -192,7 +196,8 @@ function noiseParams(c) {
 // Biome layout for the bake, or null for the classic single-preset bake.
 function biomesOf(c) {
   if (c.preset !== 'biomes') return null;
-  return { grid: c.biomeGrid, edge: c.biomeEdge, list: DEFAULT_BIOMES.list.map((n) => BIOMES[n]) };
+  const list = DEFAULT_BIOMES.list.map((n) => BIOMES[n]);
+  return { grid: c.biomeGrid, edge: c.biomeEdge, list, outer: BIOMES[DEFAULT_BIOMES.outer], radius: DEFAULT_BIOMES.radius, lift: c.plateauLift ?? DEFAULT_BIOMES.lift };
 }
 let biomeMap = null; // { ids: Uint8Array N², N } from the material cache alpha
 
@@ -231,6 +236,7 @@ async function bake(c) {
       snow: c.snow,
       keepMoist: !!c.keepMoist,
       keepFlux: !!c.keepFlux,
+      keepWind: !!c.keepWind,
       biomes: biomesOf(c),
       bake: { steps, levels: c.levels ?? DEFAULT_BAKE.levels, fillDepth: c.fillDepth, ...pre.bake, ...(c.bakeX ?? {}) },
       erosion: {
@@ -238,7 +244,8 @@ async function bake(c) {
         rain_rate: pe.rain_rate * (c.rain / DEFAULT_EROSION.rain_rate),
         capacity: pe.capacity * c.capacity,
         thermal_rate: c.thermal,
-        wind_angle_deg: c.windDir,
+        wind_turb: c.windTurb,
+        wind_moist: c.windMoist,
         snow_line: c.snowLine,
         momentum: c.momentum,
         hetero: c.hetero,
@@ -249,6 +256,12 @@ async function bake(c) {
       },
     }, (p) => log(`baking ${N}²  level ${p.level} (${p.size}²)  step ${p.step}/${p.steps}  total ${p.done}/${p.totalSteps}`));
     stateTex = r.stateTex; timings = r.timings; gpuMs = r.gpuMs; matTex = r.matTex;
+    if (r.wind) {
+      // Diagnostic (tests): the final wind field, (vx, vy, moisture, rain factor) on its coarse grid.
+      const R = r.wind.width;
+      window.__tf.windField = { R, data: await baker.readback(r.wind, R, 4) };
+      r.wind.destroy();
+    }
     if (r.flux) {
       // Diagnostic (tests): discharge-weighted flow direction from the outgoing pipe fluxes.
       // Pipes: A = (L, R, T, B), D = (UL, UR, DL, DR); +y is down. c4 = mean cos 4θ (+ axis, − diagonal),
@@ -717,12 +730,14 @@ function readUI() {
   cfg.tiltDir = Number($('tiltd').value);
   cfg.continent = Number($('cont').value);
   cfg.plateau = Number($('plat').value);
-  cfg.windDir = Number($('wdir').value);
+  cfg.windTurb = Number($('wturb').value);
+  cfg.windMoist = Number($('wmoist').value);
+  cfg.plateauLift = Number($('plift').value);
   cfg.windMul = Number($('wmul').value);
   cfg.showWater = $('showw').checked;
 }
 
-for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wdir', 'wmul', 'tilt', 'tiltd', 'cont', 'plat', 'bgrid', 'bedge', 'snowl', 'mom', 'mann', 'micro', 'het']) {
+for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wturb', 'wmoist', 'plift', 'wmul', 'tilt', 'tiltd', 'cont', 'plat', 'bgrid', 'bedge', 'snowl', 'mom', 'mann', 'micro', 'het']) {
   $(id).addEventListener('input', () => { $(id + 'v').textContent = $(id).value; });
 }
 $('showw').addEventListener('change', () => { uShowWater.value = $('showw').checked ? 1 : 0; });
@@ -805,7 +820,9 @@ const TIPS = {
  "het": "Rock heterogeneity: spatial noise on erodibility (±this fraction), like joints and weaker beds. Channels prefer soft spots, so they wander and meander instead of running straight. 0 = uniform rock.",
  "mann": "Manning bed friction n, used when momentum > 0 (~0.03 for a natural channel, higher = rougher). Slows thin fast sheets more than deep channels. Erosion then uses the friction slope too, so water moving faster than the local slope explains digs harder.",
  "bshow": "Tint the map by biome: mountains white, mesa orange, forest green, plains yellow.",
- "wdir": "Direction the wind blows toward, in degrees.",
+ "wturb": "Wind field turbulence. Air flows in from the map edge toward the centre; this twists that inward direction by up to ±this×180° with smooth noise. Terrain also deflects it: wind climbing a steep slope is turned along the contour, and the turn carries downwind.",
+ "wmoist": "How much the wind's moisture shapes rain (sim rain, vegetation and snow). Air enters saturated at the map edge, rains out as it travels, more when pushed uphill (windward slopes get wet) and less descending (rain shadows); the interior dries out. 0 = rain ignores the wind.",
+ "plift": "Biome cells mode: the cells whose seed is outside the inscribed circle become lowland grassland; every other cell is lifted by this x amplitude, so the map is a plateau with an escarpment along the ring.",
  "wmul": "Multiplier on wind lift (moving loose sand) and abrasion (wearing exposed rock).",
  "ero": "Run the erosion/wind sim. Off = raw base noise only (fast).",
  "stepx": "Multiplier on sim steps per level. More = deeper valleys and longer rivers, linearly slower.",

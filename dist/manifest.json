@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-05T03:14:25.850Z",
+  "generatedAt": "2026-12-05T07:28:55.765Z",
   "kernels": {
     "base_height": {
       "entry": "main",
@@ -834,14 +834,14 @@
           "size": 4
         },
         {
-          "name": "wind_dir_x",
+          "name": "wind_turb",
           "type": "f32",
           "wgslType": "f32",
           "offset": 92,
           "size": 4
         },
         {
-          "name": "wind_dir_y",
+          "name": "wind_inertia",
           "type": "f32",
           "wgslType": "f32",
           "offset": 96,
@@ -979,9 +979,37 @@
           "wgslType": "f32",
           "offset": 172,
           "size": 4
+        },
+        {
+          "name": "wind_res",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 176,
+          "size": 4
+        },
+        {
+          "name": "wind_moist",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 180,
+          "size": 4
+        },
+        {
+          "name": "wind_oro",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 184,
+          "size": 4
+        },
+        {
+          "name": "wind_rain_base",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 188,
+          "size": 4
         }
       ],
-      "paramsBytes": 176,
+      "paramsBytes": 192,
       "paramSet": "erosion",
       "source": "kernels/erode_flux.wgsl"
     },
@@ -1043,6 +1071,13 @@
           "name": "state_out",
           "format": "rgba32float",
           "access": "write",
+          "dimension": "2d"
+        },
+        {
+          "binding": 7,
+          "kind": "texture",
+          "name": "wind",
+          "sampleType": "unfilterable-float",
           "dimension": "2d"
         }
       ],
@@ -1209,14 +1244,14 @@
           "size": 4
         },
         {
-          "name": "wind_dir_x",
+          "name": "wind_turb",
           "type": "f32",
           "wgslType": "f32",
           "offset": 92,
           "size": 4
         },
         {
-          "name": "wind_dir_y",
+          "name": "wind_inertia",
           "type": "f32",
           "wgslType": "f32",
           "offset": 96,
@@ -1354,9 +1389,37 @@
           "wgslType": "f32",
           "offset": 172,
           "size": 4
+        },
+        {
+          "name": "wind_res",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 176,
+          "size": 4
+        },
+        {
+          "name": "wind_moist",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 180,
+          "size": 4
+        },
+        {
+          "name": "wind_oro",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 184,
+          "size": 4
+        },
+        {
+          "name": "wind_rain_base",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 188,
+          "size": 4
         }
       ],
-      "paramsBytes": 176,
+      "paramsBytes": 192,
       "paramSet": "erosion",
       "source": "kernels/erode_water.wgsl"
     },
@@ -1592,14 +1655,14 @@
           "size": 4
         },
         {
-          "name": "wind_dir_x",
+          "name": "wind_turb",
           "type": "f32",
           "wgslType": "f32",
           "offset": 92,
           "size": 4
         },
         {
-          "name": "wind_dir_y",
+          "name": "wind_inertia",
           "type": "f32",
           "wgslType": "f32",
           "offset": 96,
@@ -1737,9 +1800,37 @@
           "wgslType": "f32",
           "offset": 172,
           "size": 4
+        },
+        {
+          "name": "wind_res",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 176,
+          "size": 4
+        },
+        {
+          "name": "wind_moist",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 180,
+          "size": 4
+        },
+        {
+          "name": "wind_oro",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 184,
+          "size": 4
+        },
+        {
+          "name": "wind_rain_base",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 188,
+          "size": 4
         }
       ],
-      "paramsBytes": 176,
+      "paramsBytes": 192,
       "paramSet": "erosion",
       "source": "kernels/erode_advect.wgsl"
     },
@@ -1788,6 +1879,13 @@
           "format": "rg32float",
           "access": "write",
           "dimension": "2d"
+        },
+        {
+          "binding": 5,
+          "kind": "texture",
+          "name": "wind",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
         }
       ],
       "params": [
@@ -1953,14 +2051,14 @@
           "size": 4
         },
         {
-          "name": "wind_dir_x",
+          "name": "wind_turb",
           "type": "f32",
           "wgslType": "f32",
           "offset": 92,
           "size": 4
         },
         {
-          "name": "wind_dir_y",
+          "name": "wind_inertia",
           "type": "f32",
           "wgslType": "f32",
           "offset": 96,
@@ -2098,9 +2196,37 @@
           "wgslType": "f32",
           "offset": 172,
           "size": 4
+        },
+        {
+          "name": "wind_res",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 176,
+          "size": 4
+        },
+        {
+          "name": "wind_moist",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 180,
+          "size": 4
+        },
+        {
+          "name": "wind_oro",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 184,
+          "size": 4
+        },
+        {
+          "name": "wind_rain_base",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 188,
+          "size": 4
         }
       ],
-      "paramsBytes": 176,
+      "paramsBytes": 192,
       "paramSet": "erosion",
       "source": "kernels/wind_lift.wgsl"
     },
@@ -2143,6 +2269,13 @@
           "format": "rgba32float",
           "access": "write",
           "dimension": "2d"
+        },
+        {
+          "binding": 4,
+          "kind": "texture",
+          "name": "wind",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
         }
       ],
       "params": [
@@ -2308,14 +2441,14 @@
           "size": 4
         },
         {
-          "name": "wind_dir_x",
+          "name": "wind_turb",
           "type": "f32",
           "wgslType": "f32",
           "offset": 92,
           "size": 4
         },
         {
-          "name": "wind_dir_y",
+          "name": "wind_inertia",
           "type": "f32",
           "wgslType": "f32",
           "offset": 96,
@@ -2453,9 +2586,37 @@
           "wgslType": "f32",
           "offset": 172,
           "size": 4
+        },
+        {
+          "name": "wind_res",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 176,
+          "size": 4
+        },
+        {
+          "name": "wind_moist",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 180,
+          "size": 4
+        },
+        {
+          "name": "wind_oro",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 184,
+          "size": 4
+        },
+        {
+          "name": "wind_rain_base",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 188,
+          "size": 4
         }
       ],
-      "paramsBytes": 176,
+      "paramsBytes": 192,
       "paramSet": "erosion",
       "source": "kernels/wind_settle.wgsl"
     },
@@ -2677,14 +2838,14 @@
           "size": 4
         },
         {
-          "name": "wind_dir_x",
+          "name": "wind_turb",
           "type": "f32",
           "wgslType": "f32",
           "offset": 92,
           "size": 4
         },
         {
-          "name": "wind_dir_y",
+          "name": "wind_inertia",
           "type": "f32",
           "wgslType": "f32",
           "offset": 96,
@@ -2822,9 +2983,37 @@
           "wgslType": "f32",
           "offset": 172,
           "size": 4
+        },
+        {
+          "name": "wind_res",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 176,
+          "size": 4
+        },
+        {
+          "name": "wind_moist",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 180,
+          "size": 4
+        },
+        {
+          "name": "wind_oro",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 184,
+          "size": 4
+        },
+        {
+          "name": "wind_rain_base",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 188,
+          "size": 4
         }
       ],
-      "paramsBytes": 176,
+      "paramsBytes": 192,
       "paramSet": "erosion",
       "source": "kernels/moist_accum.wgsl"
     },
@@ -2879,6 +3068,13 @@
           "name": "mat_out",
           "format": "rgba8unorm",
           "access": "write",
+          "dimension": "2d"
+        },
+        {
+          "binding": 6,
+          "kind": "texture",
+          "name": "wind",
+          "sampleType": "unfilterable-float",
           "dimension": "2d"
         }
       ],
@@ -3045,14 +3241,14 @@
           "size": 4
         },
         {
-          "name": "wind_dir_x",
+          "name": "wind_turb",
           "type": "f32",
           "wgslType": "f32",
           "offset": 92,
           "size": 4
         },
         {
-          "name": "wind_dir_y",
+          "name": "wind_inertia",
           "type": "f32",
           "wgslType": "f32",
           "offset": 96,
@@ -3190,9 +3386,37 @@
           "wgslType": "f32",
           "offset": 172,
           "size": 4
+        },
+        {
+          "name": "wind_res",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 176,
+          "size": 4
+        },
+        {
+          "name": "wind_moist",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 180,
+          "size": 4
+        },
+        {
+          "name": "wind_oro",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 184,
+          "size": 4
+        },
+        {
+          "name": "wind_rain_base",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 188,
+          "size": 4
         }
       ],
-      "paramsBytes": 176,
+      "paramsBytes": 192,
       "paramSet": "erosion",
       "source": "kernels/derive_material.wgsl"
     },
@@ -3551,6 +3775,389 @@
       "paramsBytes": 112,
       "paramSet": null,
       "source": "kernels/paint_volume.wgsl"
+    },
+    "wind_field": {
+      "entry": "main",
+      "workgroup": [
+        8,
+        8,
+        1
+      ],
+      "dispatch": {
+        "mode": "grid",
+        "size_param": "wind_res"
+      },
+      "bindings": [
+        {
+          "binding": 0,
+          "kind": "uniform",
+          "name": "P",
+          "struct": "ErosionParams"
+        },
+        {
+          "binding": 1,
+          "kind": "texture",
+          "name": "state_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 2,
+          "kind": "texture",
+          "name": "wind_in",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 3,
+          "kind": "storage_texture",
+          "name": "wind_out",
+          "format": "rgba32float",
+          "access": "write",
+          "dimension": "2d"
+        }
+      ],
+      "params": [
+        {
+          "name": "size",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 0,
+          "size": 4
+        },
+        {
+          "name": "seed",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 4,
+          "size": 4
+        },
+        {
+          "name": "flags",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 8,
+          "size": 4
+        },
+        {
+          "name": "rock_count",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 12,
+          "size": 4
+        },
+        {
+          "name": "cell",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 16,
+          "size": 4
+        },
+        {
+          "name": "dt",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 20,
+          "size": 4
+        },
+        {
+          "name": "gravity",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 24,
+          "size": 4
+        },
+        {
+          "name": "pipe_area",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 28,
+          "size": 4
+        },
+        {
+          "name": "flux_damping",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 32,
+          "size": 4
+        },
+        {
+          "name": "rain_rate",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 36,
+          "size": 4
+        },
+        {
+          "name": "evaporation",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 40,
+          "size": 4
+        },
+        {
+          "name": "capacity",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 44,
+          "size": 4
+        },
+        {
+          "name": "erosion",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 48,
+          "size": 4
+        },
+        {
+          "name": "deposition",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 52,
+          "size": 4
+        },
+        {
+          "name": "min_slope",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 56,
+          "size": 4
+        },
+        {
+          "name": "flow_exp",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 60,
+          "size": 4
+        },
+        {
+          "name": "max_erode",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 64,
+          "size": 4
+        },
+        {
+          "name": "max_speed",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 68,
+          "size": 4
+        },
+        {
+          "name": "talus",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 72,
+          "size": 4
+        },
+        {
+          "name": "thermal_rate",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 76,
+          "size": 4
+        },
+        {
+          "name": "creep",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 80,
+          "size": 4
+        },
+        {
+          "name": "strata_thickness",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 84,
+          "size": 4
+        },
+        {
+          "name": "loose_min",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 88,
+          "size": 4
+        },
+        {
+          "name": "wind_turb",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 92,
+          "size": 4
+        },
+        {
+          "name": "wind_inertia",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 96,
+          "size": 4
+        },
+        {
+          "name": "wind_lift",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 100,
+          "size": 4
+        },
+        {
+          "name": "wind_hop",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 104,
+          "size": 4
+        },
+        {
+          "name": "wind_shelter",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 108,
+          "size": 4
+        },
+        {
+          "name": "wind_abrasion",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 112,
+          "size": 4
+        },
+        {
+          "name": "wet_limit",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 116,
+          "size": 4
+        },
+        {
+          "name": "biome_base",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 120,
+          "size": 4
+        },
+        {
+          "name": "biome_grid",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 124,
+          "size": 4
+        },
+        {
+          "name": "biome_count",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 128,
+          "size": 4
+        },
+        {
+          "name": "moist_norm",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 132,
+          "size": 4
+        },
+        {
+          "name": "riparian",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 136,
+          "size": 4
+        },
+        {
+          "name": "snow_material",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 140,
+          "size": 4
+        },
+        {
+          "name": "snow_line",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 144,
+          "size": 4
+        },
+        {
+          "name": "snow_moist",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 148,
+          "size": 4
+        },
+        {
+          "name": "snow_slope",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 152,
+          "size": 4
+        },
+        {
+          "name": "snow_aspect",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 156,
+          "size": 4
+        },
+        {
+          "name": "q_ref",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 160,
+          "size": 4
+        },
+        {
+          "name": "momentum",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 164,
+          "size": 4
+        },
+        {
+          "name": "manning",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 168,
+          "size": 4
+        },
+        {
+          "name": "hetero",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 172,
+          "size": 4
+        },
+        {
+          "name": "wind_res",
+          "type": "u32",
+          "wgslType": "u32",
+          "offset": 176,
+          "size": 4
+        },
+        {
+          "name": "wind_moist",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 180,
+          "size": 4
+        },
+        {
+          "name": "wind_oro",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 184,
+          "size": 4
+        },
+        {
+          "name": "wind_rain_base",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 188,
+          "size": 4
+        }
+      ],
+      "paramsBytes": 192,
+      "paramSet": "erosion",
+      "source": "kernels/wind_field.wgsl"
     }
   }
 }

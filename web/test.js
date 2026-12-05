@@ -77,7 +77,32 @@ const ok = (cond, msg, extra = '') => {
     return { biomes: [...seen].sort(), granite, graniteOutside };
   });
   ok(!bio.error && bio.bad === 0, 'biomes: bake is finite', bio.error || '');
-  ok(bioInfo.biomes.length === 4, 'biomes: all four biomes placed', JSON.stringify(bioInfo.biomes));
+  ok(bioInfo.biomes.length === 5, 'biomes: all five biomes placed (incl. the outer lowlands)', JSON.stringify(bioInfo.biomes));
+  const ring = await page.evaluate(() => {
+    // Outer lowlands (id 4) own the corners and never the centre; the interior stands higher.
+    const m = window.__tf.lastMat, st = window.__tf.lastState, N = window.__tf.stats.size; let cornerLow = 0, corner = 0, centreLow = 0, hIn = 0, nIn = 0, hOut = 0, nOut = 0;
+    for (let y = 0; y < N; y += 2) for (let x = 0; x < N; x += 2) {
+      const i = (y * N + x) * 4, r = Math.hypot((x + 0.5) / N - 0.5, (y + 0.5) / N - 0.5), low = m[i + 3] === 4;
+      if (r > 0.66) { corner++; if (low) cornerLow++; }
+      if (r < 0.3 && low) centreLow++;
+      if (low) { hOut += st[i]; nOut++; } else { hIn += st[i]; nIn++; }
+    }
+    return { cornerShare: cornerLow / corner, centreLow, hIn: hIn / nIn, hOut: hOut / nOut };
+  });
+  ok(ring.cornerShare > 0.9 && ring.centreLow === 0 && ring.hIn > ring.hOut + 100, 'biomes: lowlands ring outside the circle, plateau inside', JSON.stringify(ring, (k, v) => typeof v === 'number' ? +v.toFixed(2) : v));
+  await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', keepWind: true });
+  const wind = await page.evaluate(() => {
+    // Wind field: flows inward, wet at the map edge, drier toward the centre.
+    const { R, data } = window.__tf.windField; let inward = 0, nEdge = 0, qEdge = 0, qMid = 0, nMid = 0, bad = 0;
+    for (let y = 0; y < R; y++) for (let x = 0; x < R; x++) {
+      const j = (y * R + x) * 4, rx = (x + 0.5) / R - 0.5, ry = (y + 0.5) / R - 0.5, r = Math.hypot(rx, ry);
+      if (!data.slice(j, j + 4).every(Number.isFinite)) bad++;
+      if (r > 0.42 && r < 0.5) { inward += -(data[j] * rx + data[j + 1] * ry) / r / (Math.hypot(data[j], data[j + 1]) || 1); qEdge += data[j + 2]; nEdge++; }
+      if (r < 0.1) { qMid += data[j + 2]; nMid++; }
+    }
+    return { bad, inward: inward / nEdge, qEdge: qEdge / nEdge, qMid: qMid / nMid };
+  });
+  ok(wind.bad === 0 && wind.inward > 0.5 && wind.qEdge > wind.qMid + 0.1, 'wind field: finite, blows inward from the edge, dries toward the centre', JSON.stringify(wind, (k, v) => typeof v === 'number' ? +v.toFixed(2) : v));
   const colShare = await page.evaluate(() => {
     // Voronoi, not a square grid: share of x-direction biome changes in the 12 busiest columns
     // (a 12x12 grid puts ~all of them on 11 column lines).
@@ -154,7 +179,7 @@ const ok = (cond, msg, extra = '') => {
   });
   const sn = await snowAt();
   ok(sn.snow > 0 && sn.mtnSnow / sn.snow > 0.8, 'snow: falls, mostly on mountain cells (the rest on high wet forest)', JSON.stringify(sn));
-  ok(sn.mesaSnow < 0.01 * sn.snow, 'snow: dry mesas stay (almost) bare — raised tablelands may catch a few texels at seams', String(sn.mesaSnow));
+  ok(sn.mesaSnow < 0.03 * sn.snow, 'snow: dry mesas stay (almost) bare — tableland tops on the lifted plateau can catch a little', String(sn.mesaSnow));
   const snHigh = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', snowLine: 800 });
   const snHighC = await snowAt();
   ok(snHighC.snow < sn.snow, 'snow: a higher snowline means less snow', `${snHighC.snow} < ${sn.snow}`);

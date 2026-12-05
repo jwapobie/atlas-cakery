@@ -402,3 +402,25 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
 - 4-pipe path removed: PIPES8 flag, FD stubs, the bracketing momentum split, D8 drop, 4-neighbour
   creep, `pipes8` cfg and the UI checkbox. Momentum-0 bakes now run on 8 pipes.
 - UI: "biome grid" → "biome cells"; tooltips updated.
+
+## 2026-12-05 — CP5.13: outer lowlands ring + plateau; wind field with moisture (verified)
+- jwap: cells outside the unit circle → special lowland grassland, map becomes a plateau; wind travels freely from
+  the outside toward the centre with turbulence and terrain blocking, carrying moisture.
+- Lowlands: new biome `lowlands` (last in the list; low relief, grass anywhere). Biome meta row before the biome rows
+  (MATS[biome_base − 1]) = (outer id + 1, interior lift, radius, 0). biome_cell: seed outside the circle → outer,
+  else hash among the rest. base_height lifts every non-outer biome by `lift` (0.2 × amplitude = 180 m), so the
+  ring's Voronoi border is an escarpment. UI "plateau lift" slider.
+- Wind field (wind_field.wgsl, common/wind.wgsl): fixed 256² grid shared by all levels, rgba32float ping-pong
+  (vx, vy, moisture, rain factor). Per iteration: inward target rotated by turbulence fBm (wind_turb × π), mixed with
+  the wind carried from upwind (semi-Lagrangian, wind_inertia 0.8) so deflections persist; uphill component turned
+  along contours on slopes > ~0.03–0.3; moisture enters saturated from off-map, loses wind_rain_base × (1 + wind_oro ×
+  climb) per texel. Rain factor = (1 + q)/2 × (1 + oro·climb)/(1 + oro/2·descent): fully q-limited rain made the
+  interior a sediment desert with unrivered peaks. 512 iterations before level 0, 32 before later levels, 2 per wind
+  step (always even, result in W[0]).
+- Consumers: erode_water rain × rain factor (wind_moist blends it in), derive_material moisture (veg + snow) × the
+  same, wind_lift/wind_settle use the local direction and strength instead of the global wind_angle (removed,
+  wind_dir_x/y → wind_turb/wind_inertia). UI: wind dir → wind turbulence; new wind moisture slider.
+- Snowline default 600 → 800 m (everything inside sits 180 m higher). Snow mesa test bound 3%.
+- Tests: five biomes, lowlands ring/plateau check, wind field finite/inward/drying. 4000² biome map 16.0 s
+  (Voronoi alone 15.7 s); alpine --big 14.7 s (machine still in its slow state).
+- Gotchas: `meta` and `target` are reserved words in WGSL; no "name:" patterns in erosion_params comments.

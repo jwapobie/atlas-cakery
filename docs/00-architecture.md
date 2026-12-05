@@ -269,3 +269,14 @@ strata; the last real rock's cumulative weight is pinned to 1.
 - `timestamp-query` for per-pass GPU timing once CP2 lands.
 - CP4 adds `tools/parity.mjs`: run the same bake in Godot headless and in the browser, diff the
   caches.
+
+## Outer lowlands + wind field — CP5.13
+
+- Biome meta row at MATS[biome_base − 1]: (outer biome id + 1 or 0, interior lift, outer radius, 0).
+  Cells whose Voronoi seed is outside the circle get the outer biome (last in the list); the others are
+  lifted by `lift` × amplitude in base_height, so the map is a plateau over a lowland ring.
+- Wind: `wind_field` iterates a fixed 256² rgba32float field (vx, vy, moisture, rain factor) shared by all
+  levels; heights come from the current level's state. Inward target + turbulence, semi-Lagrangian carry
+  (inertia), contour deflection on steep upslopes, moisture rain-out with an orographic term. Fine kernels
+  sample it bilinearly (`common/wind.wgsl`): rain (erode_water), moisture for veg/snow (derive_material),
+  direction/strength for aeolian transport (wind_lift, wind_settle).

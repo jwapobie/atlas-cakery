@@ -1,4 +1,5 @@
-// Aeolian transport, pass 2: material lands wind_hop texels downwind of where it lifted.
+// Aeolian transport, pass 2: material lands wind_hop texels downwind of where it lifted (along
+// the local wind field direction at the landing texel).
 //
 // Gather form: each texel loses its own lift and receives the lift field sampled (bilinearly)
 // wind_hop texels upwind. Bilinear weights sum to 1, so mass is conserved away from the edges;
@@ -6,10 +7,12 @@
 // Landed material is loose.
 //#include "common/grid.wgsl"
 //#include "common/erosion_params.wgsl"
+//#include "common/wind.wgsl"
 
 @group(0) @binding(1) var state_in: texture_2d<f32>;
 @group(0) @binding(2) var lift: texture_2d<f32>;
 @group(0) @binding(3) var state_out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(4) var wind: texture_2d<f32>; // wind field (coarse)
 
 fn lift_at(q: vec2<i32>, n: i32) -> f32 {
     if (!in_grid(q, n)) {
@@ -28,7 +31,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let s = textureLoad(state_in, p, 0);
     let own = textureLoad(lift, p, 0).xy;
 
-    let src = vec2<f32>(p) - vec2<f32>(P.wind_dir_x, P.wind_dir_y) * P.wind_hop;
+    let src = vec2<f32>(p) - wind_dir(wind_at(wind, p)) * P.wind_hop; // local wind direction
     let f = floor(src);
     let a = src - f;
     let i = vec2<i32>(f);

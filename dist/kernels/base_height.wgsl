@@ -105,6 +105,8 @@ fn ridged2(p: vec2<f32>, seed: u32, octaves: u32, lacunarity: f32, gain: f32) ->
 //   row 7: (plateau riser sharpness 0..1, cap fraction, tableland height (fraction of amplitude), 0)
 //          cap = top fraction of each stratum that is caprock (the last rock); 0 = none
 //
+// Meta row (biome_base - 1): outer ring biome and interior plateau lift, see biome_cell.
+//
 // Layout: Voronoi cells. Each square of a biome_grid x biome_grid lattice holds one seed point
 // (jittered by hash, anywhere in its square but 5% from the edges); a texel belongs to its
 // nearest seed, and the seed's lattice square picks the biome by hash. A pure function of the
@@ -116,9 +118,24 @@ const BIOME_ROWS: u32 = 8u;
 // hillslope kernel skips reading every neighbour's biome.
 const FLAG_CAP_BIOMES: u32 = 1u;
 
+// Meta row just before the biome rows: (outer biome id + 1 or 0, interior lift, outer radius, 0).
+fn biome_meta() -> vec4<f32> {
+    return MATS[P.biome_base - 1u];
+}
+
 fn biome_cell(c: vec2<i32>) -> u32 {
     if (P.biome_count <= 1u) {
         return 0u;
+    }
+    let bm = biome_meta();
+    if (bm.x > 0.5) {
+        // Outer ring: cells whose seed lies outside the circle get the outer biome (the last);
+        // the rest pick among the others.
+        let su = biome_seed(c) / f32(P.biome_grid);
+        if (length(su - vec2<f32>(0.5)) > bm.z) {
+            return u32(bm.x - 0.5);
+        }
+        return hash_cell(c.x, c.y, P.seed ^ 0xb1e3u) % (P.biome_count - 1u);
     }
     return hash_cell(c.x, c.y, P.seed ^ 0xb1e3u) % P.biome_count;
 }
@@ -246,6 +263,13 @@ fn biome_height(b: u32, cell: vec2<i32>, uv: vec2<f32>, f: f32, r: f32, hills: f
         let wob = fbm2(pm, P.seed + 977u, 4u, 2.0, 0.5);
         let env = 1.0 - smoothstep(0.55, 0.95, d + 0.45 * wob);
         relief = relief + table * env;
+    }
+
+    // Plateau: with an outer ring biome, every other biome is lifted, so the interior stands
+    // over the lowlands and the ring's Voronoi border becomes an escarpment.
+    let bm = biome_meta();
+    if (bm.x > 0.5 && b != u32(bm.x - 0.5)) {
+        relief = relief + bm.y;
     }
 
     // Regional tilt: the whole field falls toward the edge the tilt direction points at, so most

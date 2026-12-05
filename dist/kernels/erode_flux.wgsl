@@ -65,8 +65,8 @@ struct ErosionParams {
     creep: f32,
     strata_thickness: f32,
     loose_min: f32,
-    wind_dir_x: f32,
-    wind_dir_y: f32,
+    wind_turb: f32, // wind field turbulence, max rotation of the inward direction in units of pi
+    wind_inertia: f32, // wind field, share of the wind carried from upwind per iteration (0..1)
     wind_lift: f32,
     wind_hop: f32,
     wind_shelter: f32,
@@ -86,6 +86,10 @@ struct ErosionParams {
     momentum: f32, // 0 = classic pipes (flux persists in place); 1 = flux carried along the flow (semi-Lagrangian)
     manning: f32,
     hetero: f32, // +- fraction of erodibility varied by 20-200 m noise (rock heterogeneity); 0 = uniform // Manning bed roughness n (s/m^(1/3)); 0 = off, only flux_damping // mean discharge in m^2/s that counts as fully wet; wetness ramps up from q_ref / 4
+    wind_res: u32, // wind field grid size (coarse, fixed for all levels)
+    wind_moist: f32, // 0 = rain ignores the wind's moisture, 1 = rain times the wind's rain factor
+    wind_oro: f32, // orographic rain, x(1 + wind_oro x climb tan) on windward slopes
+    wind_rain_base: f32, // moisture lost per coarse wind texel travelled on flat ground
 };
 
 @group(0) @binding(0) var<uniform> P: ErosionParams;

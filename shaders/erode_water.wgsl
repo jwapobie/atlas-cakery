@@ -13,6 +13,7 @@
 //#include "common/biome.wgsl"
 //#include "common/material.wgsl"
 //#include "common/pipes.wgsl"
+//#include "common/wind.wgsl"
 
 @group(0) @binding(1) var state_in: texture_2d<f32>;
 @group(0) @binding(2) var flux: texture_2d<f32>;
@@ -20,6 +21,7 @@
 @group(0) @binding(4) var ground: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read> MATS: array<vec4<f32>>;
 @group(0) @binding(6) var state_out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(7) var wind: texture_2d<f32>; // wind field: rain factor from carried moisture
 
 fn height_at(q: vec2<i32>, n: i32) -> f32 {
     return textureLoad(state_in, clamp_grid(q, n), 0).x;
@@ -133,6 +135,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         loose = loose + amt;
     }
 
-    let w2 = w1 + P.rain_rate * gd.x * P.dt;
+    let w2 = w1 + P.rain_rate * gd.x * wind_rain(wind_at(wind, p)) * P.dt;
     textureStore(state_out, p, vec4<f32>(h, w2, sed, loose));
 }

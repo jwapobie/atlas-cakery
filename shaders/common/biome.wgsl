@@ -14,6 +14,8 @@
 //   row 7: (plateau riser sharpness 0..1, cap fraction, tableland height (fraction of amplitude), 0)
 //          cap = top fraction of each stratum that is caprock (the last rock); 0 = none
 //
+// Meta row (biome_base - 1): outer ring biome and interior plateau lift, see biome_cell.
+//
 // Layout: Voronoi cells. Each square of a biome_grid x biome_grid lattice holds one seed point
 // (jittered by hash, anywhere in its square but 5% from the edges); a texel belongs to its
 // nearest seed, and the seed's lattice square picks the biome by hash. A pure function of the
@@ -25,9 +27,24 @@ const BIOME_ROWS: u32 = 8u;
 // hillslope kernel skips reading every neighbour's biome.
 const FLAG_CAP_BIOMES: u32 = 1u;
 
+// Meta row just before the biome rows: (outer biome id + 1 or 0, interior lift, outer radius, 0).
+fn biome_meta() -> vec4<f32> {
+    return MATS[P.biome_base - 1u];
+}
+
 fn biome_cell(c: vec2<i32>) -> u32 {
     if (P.biome_count <= 1u) {
         return 0u;
+    }
+    let bm = biome_meta();
+    if (bm.x > 0.5) {
+        // Outer ring: cells whose seed lies outside the circle get the outer biome (the last);
+        // the rest pick among the others.
+        let su = biome_seed(c) / f32(P.biome_grid);
+        if (length(su - vec2<f32>(0.5)) > bm.z) {
+            return u32(bm.x - 0.5);
+        }
+        return hash_cell(c.x, c.y, P.seed ^ 0xb1e3u) % (P.biome_count - 1u);
     }
     return hash_cell(c.x, c.y, P.seed ^ 0xb1e3u) % P.biome_count;
 }
