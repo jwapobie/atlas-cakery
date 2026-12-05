@@ -16,7 +16,7 @@
 
 @group(0) @binding(1) var state_in: texture_2d<f32>;
 @group(0) @binding(2) var flux: texture_2d<f32>;
-@group(0) @binding(3) var flux_d: texture_2d<f32>; // diagonal pipes, PIPES8 only
+@group(0) @binding(3) var flux_d: texture_2d<f32>; // diagonal pipes
 @group(0) @binding(4) var ground: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read> MATS: array<vec4<f32>>;
 @group(0) @binding(6) var state_out: texture_storage_2d<rgba32float, write>;
@@ -73,11 +73,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let flow = net_flow(flux, flux_d, p, n);
     let q = length(flow) / P.cell;
 
-    // Steepest-descent (upwind) slope over 8 neighbours, not a central difference: central
-    // differences ignore the centre texel, so odd and even texels decouple into a checkerboard,
-    // and 4-neighbour descent etches axis-aligned rills.
-    // Never erode below the lowest neighbour either: that is what digs isolated pits.
-    var drop = 0.0;      // steepest drop per metre
+    // Never erode below the lowest neighbour: that is what digs isolated pits.
     var floor_room = 0.0; // height above the lowest neighbour
     for (var dy = -1; dy <= 1; dy = dy + 1) {
         for (var dx = -1; dx <= 1; dx = dx + 1) {
@@ -85,21 +81,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
             let dh = s.x - height_at(p + vec2<i32>(dx, dy), n);
-            var d = P.cell;
-            if (dx != 0 && dy != 0) {
-                d = P.cell * 1.41421356;
-            }
-            drop = max(drop, dh / d);
             floor_room = max(floor_room, dh);
         }
     }
-    if (pipes8()) {
-        // Isotropic mode: D-infinity facet slope (Tarboton) instead of the D8 maximum. The steepest
-        // descent over the 8 triangular facets around the texel has a continuous direction, so
-        // erosion no longer rewards carving exactly along the 8 neighbour directions; it still
-        // uses the centre texel, so odd/even texels stay coupled.
-        drop = dinf_slope(p, n, s.x);
-    }
+    // D-infinity facet slope (Tarboton): steepest descent over the 8 triangular facets around the
+    // texel. Upwind and centre-based (a central difference decouples odd/even texels into a
+    // checkerboard), and its direction is continuous, so erosion does not reward carving exactly
+    // along the 8 neighbour directions the way the D8 maximum did.
+    let drop = dinf_slope(p, n, s.x);
+    
     let gx = drop;
     let gy = 0.0;
     let g2 = gx * gx + gy * gy;
@@ -123,7 +113,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sed = s.z;
     var loose = s.w;
     if (cap > sed) {
-        let b = biome_texel(p);
+        let b = ground_biome(ground, p);
         var k = MATS[surface_material(h, loose, gd.y, b)].x * biome_row(b, 2u).y;
         if (P.hetero > 0.0) {
             // Rock heterogeneity: harder and softer patches at ~20-200 m. Without it, the base is

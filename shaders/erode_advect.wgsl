@@ -17,7 +17,7 @@
 
 @group(0) @binding(1) var state_in: texture_2d<f32>;
 @group(0) @binding(2) var flux: texture_2d<f32>;
-@group(0) @binding(3) var flux_d: texture_2d<f32>; // diagonal pipes, PIPES8 only
+@group(0) @binding(3) var flux_d: texture_2d<f32>; // diagonal pipes
 @group(0) @binding(4) var ground: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read> MATS: array<vec4<f32>>;
 @group(0) @binding(6) var state_out: texture_storage_2d<rgba32float, write>;
@@ -57,6 +57,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sed = mix(mix(s00, s10, a.x), mix(s01, s11, a.x), a.y);
 
     let w = s.y * max(1.0 - P.evaporation * P.dt, 0.0);
-    let hs = hillslope(state_in, ground, p, n, s.x, s.w, textureLoad(ground, p, 0).y, biome_texel(p));
+    let hs = hillslope(state_in, ground, p, n, s.x, s.w, textureLoad(ground, p, 0).y, ground_biome(ground, p));
     textureStore(state_out, p, vec4<f32>(s.x + hs.x, w, sed, max(s.w + hs.y, 0.0)));
 }

@@ -18,9 +18,8 @@ fn hillslope(st: texture_2d<f32>, gr: texture_2d<f32>, p: vec2<i32>, n: i32, h: 
     var gain = 0.0;
     var loss = 0.0;
     var lap = 0.0;
-    // Isotropic mode (8 pipes): creep uses the isotropic 9-point Laplacian (axis 2/3, diagonal
-    // 1/6) instead of the 4-neighbour one, which smooths x/y-aligned features fastest.
-    let iso = pipes8();
+    // Creep uses the isotropic 9-point Laplacian (axis 2/3, diagonal 1/6); the 4-neighbour one
+    // smooths x/y-aligned features fastest.
     for (var dy = -1; dy <= 1; dy = dy + 1) {
         for (var dx = -1; dx <= 1; dx = dx + 1) {
             if (dx == 0 && dy == 0) {
@@ -35,7 +34,10 @@ fn hillslope(st: texture_2d<f32>, gr: texture_2d<f32>, p: vec2<i32>, n: i32, h: 
             // Pair creep factor from the higher texel (both texels agree). Only cap biomes have
             // rock with factor < 1, so elsewhere skip the neighbour's strata lookup.
             var cf = 1.0;
-            let bq = biome_texel(q);
+            var bq = b;
+            if ((P.flags & FLAG_CAP_BIOMES) != 0u) {
+                bq = ground_biome(gr, q);
+            }
             if (my_cap || biome_row(bq, 7u).y > 0.0) {
                 if (hn > h) {
                     let mq = surface_material(hn, sn.w, textureLoad(gr, q, 0).y, bq);
@@ -47,17 +49,16 @@ fn hillslope(st: texture_2d<f32>, gr: texture_2d<f32>, p: vec2<i32>, n: i32, h: 
             var d = P.cell;
             if (dx != 0 && dy != 0) {
                 d = P.cell * 1.41421356;
-                if (iso) {
-                    lap = lap + (hn - h) * (1.0 / 6.0) * cf;
-                }
+                lap = lap + (hn - h) * (1.0 / 6.0) * cf;
+                
             } else {
-                lap = lap + (hn - h) * select(1.0, 2.0 / 3.0, iso) * cf;
+                lap = lap + (hn - h) * (2.0 / 3.0) * cf;
             }
             if (hn > h) {
                 // Cheap reject first: MATS[0] (loose) has the lowest talus by convention, so if the
                 // drop is under that, no material can slump; skips the strata lookup on most texels.
                 if (hn - h > P.talus * MATS[0].y * d) {
-                    let tn = MATS[surface_material(hn, sn.w, textureLoad(gr, q, 0).y, bq)].y;
+                    let tn = MATS[surface_material(hn, sn.w, textureLoad(gr, q, 0).y, ground_biome(gr, q))].y;
                     gain = gain + max(hn - h - P.talus * tn * d, 0.0);
                 }
             } else {

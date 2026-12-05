@@ -386,3 +386,19 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
   >70° texels in a mesa crop 0.14% → 2.3%. Bake time unchanged within noise (4000² ~15 s on the biome map).
 - Tests: material ids, "dry mesas stay bare" now < 1% of snow (a raised tableland catches a few texels at seams),
   micro/hetero surface-isotropy bound 0.6 (512² noise).
+
+## 2026-12-04 — CP5.12: Voronoi biome cells; 8-direction pipes only (verified)
+- jwap: biome grid → Voronoi cells; make 8-dir pipes the only implementation.
+- Voronoi: one jittered seed per lattice square (5–95% of the square), nearest seed wins (3×3 search),
+  seeds outside the map exist so edge cells aren't clipped squares. Height blend over the 9 nearby
+  seeds, weight 1 − smoothstep(0, edge, d_i − d1), normalised; massif/tableland centred on the seed.
+  Single-biome presets skip all of it (bit-identical path). Test: share of x-direction biome changes in
+  the 12 busiest columns 0.094 (grid: ~1).
+- biome_texel became 9 hashes, and the caprock creep rule calls it for all 8 neighbours each step
+  (18.2 s biome map). Now cached in ground.z (rgba32float) by level_init; hillslope only reads
+  neighbour biomes when FLAG_CAP_BIOMES is set. Biome map 4000²: 15.7 s vs 15.0 s on the grid (A/B,
+  same session; the GPU runs ~40% slower than earlier today, alpine A/B 14.5 s on both HEAD and new,
+  so --big at 14.5 s is machine state, not a regression).
+- 4-pipe path removed: PIPES8 flag, FD stubs, the bracketing momentum split, D8 drop, 4-neighbour
+  creep, `pipes8` cfg and the UI checkbox. Momentum-0 bakes now run on 8 pipes.
+- UI: "biome grid" → "biome cells"; tooltips updated.

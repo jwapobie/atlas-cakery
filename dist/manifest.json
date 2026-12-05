@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-05T02:59:23.563Z",
+  "generatedAt": "2026-12-05T03:14:25.850Z",
   "kernels": {
     "base_height": {
       "entry": "main",
@@ -479,7 +479,7 @@
           "binding": 6,
           "kind": "storage_texture",
           "name": "ground_out",
-          "format": "rg32float",
+          "format": "rgba32float",
           "access": "write",
           "dimension": "2d"
         },

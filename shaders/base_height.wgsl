@@ -57,15 +57,13 @@ fn biome_height(b: u32, cell: vec2<i32>, uv: vec2<f32>, f: f32, r: f32, hills: f
     // Continent mask: lowlands keep 35% of their relief.
     relief = relief * mix(0.35, 1.0, mask);
 
-    // Massif: a broad envelope per cell (centre jittered by up to 0.2 cell) over the cell's own
+    // Massif: a broad envelope around the cell's Voronoi seed over the cell's own
     // ridged noise at cell scale, so a mountain cell always has ridges and peaks in it even where
     // the shared (km-scale) noise is low. The envelope falls to zero before the cell edge, so
     // seams stay smooth. Not scaled by the continent mask.
     let massif = biome_row(b, 6u).z;
     if (massif > 0.0) {
-        let hc = hash_cell(cell.x, cell.y, P.seed ^ 0x5a11u);
-        let jit = (vec2<f32>(f32(hc & 0xffffu), f32(hc >> 16u)) / 65535.0 - vec2<f32>(0.5)) * 0.4;
-        let centre = (vec2<f32>(cell) + vec2<f32>(0.5) + jit) / f32(P.biome_grid);
+        let centre = biome_seed(cell) / f32(P.biome_grid);
         let d = length(uv - centre) * f32(P.biome_grid) / 0.75; // 1 at 0.75 cell from the centre
         let env = 1.0 - smoothstep(0.15, 1.0, d);
         // Ridged noise with ~1/3-cell features, domain-warped by the shared warp so ridges bend.
@@ -79,9 +77,7 @@ fn biome_height(b: u32, cell: vec2<i32>, uv: vec2<f32>, f: f32, r: f32, hills: f
     // escarpments along the biome grid. The terracing below then cuts cliffs along its contours.
     let table = biome_row(b, 7u).z;
     if (table > 0.0) {
-        let hc = hash_cell(cell.x, cell.y, P.seed ^ 0x7ab1u);
-        let jit = (vec2<f32>(f32(hc & 0xffffu), f32(hc >> 16u)) / 65535.0 - vec2<f32>(0.5)) * 0.3;
-        let centre = (vec2<f32>(cell) + vec2<f32>(0.5) + jit) / f32(P.biome_grid);
+        let centre = biome_seed(cell) / f32(P.biome_grid);
         let d = length(uv - centre) * f32(P.biome_grid) / 0.8;
         let pm = uv * f32(P.biome_grid) * 3.0 + vec2<f32>(f32(cell.x) * 1.91, f32(cell.y) * 0.73);
         let wob = fbm2(pm, P.seed + 977u, 4u, 2.0, 0.5);
@@ -102,16 +98,6 @@ fn biome_height(b: u32, cell: vec2<i32>, uv: vec2<f32>, f: f32, r: f32, hills: f
         height = mix(height, (fl + riser) * st, r0.z);
     }
     return height;
-}
-
-// Seam weight toward the next cell along one axis: a = position between two cell centres (0..1),
-// the cell edge is at 0.5. edge = 0 gives a hard step.
-fn seam(a: f32) -> f32 {
-    let e = clamp(P.biome_edge, 0.0, 1.0) * 0.5;
-    if (e <= 0.0) {
-        return step(0.5, a);
-    }
-    return smoothstep(0.5 - e, 0.5 + e, a);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -142,23 +128,34 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mask = clamp(mix(1.0, smoothstep(0.3, 0.7, c), P.continent), 0.0, 1.0);
     let ramp = 0.5 - dot(uv - vec2<f32>(0.5), vec2<f32>(P.tilt_dir_x, P.tilt_dir_y));
 
-    // Biomes: blend the (up to) four surrounding cells, weighted by the seam profile. Away from
-    // seams exactly one cell has weight and the others are skipped.
-    let g = i32(P.biome_grid);
-    let qg = uv * f32(P.biome_grid) - vec2<f32>(0.5);
-    let i0 = vec2<i32>(floor(qg));
-    let a = qg - floor(qg);
-    let wx = seam(a.x);
-    let wy = seam(a.y);
+    // Biomes: Voronoi cells, blended across seams. Weight of each nearby seed falls from 1 to 0
+    // as its distance exceeds the nearest seed's by 0..biome_edge (lattice units), so a texel on
+    // a boundary is an even mix and one biome_edge/2-ish inside a cell is pure. Seeds whose weight
+    // is 0 are skipped, so away from seams only one biome is evaluated.
     var height = 0.0;
-    for (var cy = 0; cy < 2; cy = cy + 1) {
-        for (var cx = 0; cx < 2; cx = cx + 1) {
-            let w = select(1.0 - wx, wx, cx == 1) * select(1.0 - wy, wy, cy == 1);
+    if (P.biome_count <= 1u) {
+        height = biome_height(0u, vec2<i32>(0), uv, f, r, hills, mask, ramp);
+    } else {
+        let q = uv * f32(P.biome_grid);
+        let c0 = vec2<i32>(floor(q));
+        var dist: array<f32, 9>;
+        var d1 = 1e9;
+        for (var k = 0; k < 9; k = k + 1) {
+            let c = c0 + vec2<i32>(k % 3 - 1, k / 3 - 1);
+            dist[k] = length(q - biome_seed(c));
+            d1 = min(d1, dist[k]);
+        }
+        let e = max(P.biome_edge, 1e-4);
+        var wsum = 0.0;
+        for (var k = 0; k < 9; k = k + 1) {
+            let w = 1.0 - smoothstep(0.0, e, dist[k] - d1);
             if (w > 0.0) {
-                let cell = clamp(i0 + vec2<i32>(cx, cy), vec2<i32>(0), vec2<i32>(g - 1));
-                height = height + w * biome_height(biome_cell(cell), cell, uv, f, r, hills, mask, ramp);
+                let c = c0 + vec2<i32>(k % 3 - 1, k / 3 - 1);
+                height = height + w * biome_height(biome_cell(c), c, uv, f, r, hills, mask, ramp);
+                wsum = wsum + w;
             }
         }
+        height = height / wsum;
     }
 
     if (P.micro > 0.0) {

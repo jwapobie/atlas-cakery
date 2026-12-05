@@ -289,7 +289,7 @@
           "binding": 6,
           "kind": "storage_texture",
           "name": "ground_out",
-          "format": "rg32float",
+          "format": "rgba32float",
           "access": "write",
           "dimension": "2d"
         },

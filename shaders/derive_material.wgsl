@@ -57,7 +57,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = i32(P.size);
     let s = textureLoad(state_in, p, 0);
     let g = textureLoad(ground, p, 0);
-    let b = biome_texel(p);
+    let b = ground_biome(ground, p);
     var m = surface_material(s.x, s.w, g.y, b);
 
     let wpos = (vec2<f32>(p) + vec2<f32>(0.5)) * P.cell;

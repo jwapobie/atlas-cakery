@@ -184,10 +184,16 @@ struct ErosionParams {
 //   row 7: (plateau riser sharpness 0..1, cap fraction, tableland height (fraction of amplitude), 0)
 //          cap = top fraction of each stratum that is caprock (the last rock); 0 = none
 //
-// Layout: a biome_grid x biome_grid grid over the map; each cell picks a biome by hash. A pure
-// function of the texel, so every kernel and every level agrees without a biome texture.
+// Layout: Voronoi cells. Each square of a biome_grid x biome_grid lattice holds one seed point
+// (jittered by hash, anywhere in its square but 5% from the edges); a texel belongs to its
+// nearest seed, and the seed's lattice square picks the biome by hash. A pure function of the
+// texel, so every kernel and every level agrees without a biome texture. Seeds outside the map
+// exist too (the hash is defined everywhere), so edge cells are not clipped squares.
 
 const BIOME_ROWS: u32 = 8u;
+// P.flags bit (kernels with erosion params): some biome has caprock (row 7 .y > 0). Without it the
+// hillslope kernel skips reading every neighbour's biome.
+const FLAG_CAP_BIOMES: u32 = 1u;
 
 fn biome_cell(c: vec2<i32>) -> u32 {
     if (P.biome_count <= 1u) {
@@ -196,9 +202,39 @@ fn biome_cell(c: vec2<i32>) -> u32 {
     return hash_cell(c.x, c.y, P.seed ^ 0xb1e3u) % P.biome_count;
 }
 
+// Seed point of lattice square c, in lattice units.
+fn biome_seed(c: vec2<i32>) -> vec2<f32> {
+    let h = hash_cell(c.x, c.y, P.seed ^ 0x5eedu);
+    let j = vec2<f32>(f32(h & 0xffffu), f32(h >> 16u)) * (1.0 / 65535.0);
+    return vec2<f32>(c) + vec2<f32>(0.05) + 0.9 * j;
+}
+
+// Lattice square whose seed is nearest to uv (3x3 search: seeds stay inside their square).
 fn biome_cell_of(uv: vec2<f32>) -> vec2<i32> {
-    let g = i32(P.biome_grid);
-    return clamp(vec2<i32>(floor(uv * f32(P.biome_grid))), vec2<i32>(0), vec2<i32>(g - 1));
+    if (P.biome_count <= 1u) {
+        return vec2<i32>(0);
+    }
+    let q = uv * f32(P.biome_grid);
+    let c0 = vec2<i32>(floor(q));
+    var best = c0;
+    var bd = 1e9;
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            let c = c0 + vec2<i32>(dx, dy);
+            let d = q - biome_seed(c);
+            let d2 = dot(d, d);
+            if (d2 < bd) {
+                bd = d2;
+                best = c;
+            }
+        }
+    }
+    return best;
+}
+
+// Biome id cached in the level's ground texture (.z, written by level_init). Sim kernels use this.
+fn ground_biome(gr: texture_2d<f32>, p: vec2<i32>) -> u32 {
+    return u32(textureLoad(gr, p, 0).z + 0.5);
 }
 
 fn biome_texel(p: vec2<i32>) -> u32 {
@@ -266,23 +302,18 @@ fn surface_material(h: f32, l: f32, warp: f32, b: u32) -> u32 {
 // ---- end common/material.wgsl ----
 // ---- begin common/pipes.wgsl ----
 // Virtual-pipe helpers shared by erode_water, erode_advect and moist_accum. Needs grid.wgsl and
-// erosion_params.wgsl (P.flags).
+// erosion_params.wgsl.
 //
-// Pipes: 4 axis pipes in one rgba32float flux texture (L, R, T, B), plus, with PIPES8, 4 diagonal
-// pipes in a second one (UL, UR, DL, DR). Diagonals make diagonal flow a straight line instead of
-// an x/y staircase; without them, momentum stretches the staircase into right-angle bends.
+// Pipes: 4 axis pipes in one rgba32float flux texture (L, R, T, B) and 4 diagonal pipes in a
+// second one (UL, UR, DL, DR). Diagonals make diagonal flow a straight line instead of an x/y
+// staircase (with only 4 pipes, momentum stretched the staircase into right-angle bends).
 // A pipe's flux moves water by its direction vector d (unnormalised: diagonals travel sqrt(2) l),
 // so velocity sums f * d.
 
-const PIPES8: u32 = 2u; // P.flags bit
 const DIAG_UL = vec2<i32>(-1, -1);
 const DIAG_UR = vec2<i32>(1, -1);
 const DIAG_DL = vec2<i32>(-1, 1);
 const DIAG_DR = vec2<i32>(1, 1);
-
-fn pipes8() -> bool {
-    return (P.flags & PIPES8) != 0u;
-}
 
 fn flux_at(fl: texture_2d<f32>, q: vec2<i32>, n: i32) -> vec4<f32> {
     if (!in_grid(q, n)) {
@@ -303,16 +334,14 @@ fn net_flow(fl: texture_2d<f32>, fd: texture_2d<f32>, p: vec2<i32>, n: i32) -> v
         (fl_l.y - f.x + f.y - fl_r.x) * 0.5,
         (fl_t.w - f.z + f.w - fl_b.z) * 0.5
     );
-    if (pipes8()) {
-        let g = flux_at(fd, p, n);
-        // Out along each diagonal, plus in from the opposite neighbour's pipe pointing at p.
-        let out_v = vec2<f32>(DIAG_UL) * g.x + vec2<f32>(DIAG_UR) * g.y + vec2<f32>(DIAG_DL) * g.z + vec2<f32>(DIAG_DR) * g.w;
-        let in_v = vec2<f32>(DIAG_DR) * flux_at(fd, p + DIAG_UL, n).w
-            + vec2<f32>(DIAG_DL) * flux_at(fd, p + DIAG_UR, n).z
-            + vec2<f32>(DIAG_UR) * flux_at(fd, p + DIAG_DL, n).y
-            + vec2<f32>(DIAG_UL) * flux_at(fd, p + DIAG_DR, n).x;
-        flow = flow + 0.5 * (out_v + in_v);
-    }
+    let g = flux_at(fd, p, n);
+    // Out along each diagonal, plus in from the opposite neighbour's pipe pointing at p.
+    let out_v = vec2<f32>(DIAG_UL) * g.x + vec2<f32>(DIAG_UR) * g.y + vec2<f32>(DIAG_DL) * g.z + vec2<f32>(DIAG_DR) * g.w;
+    let in_v = vec2<f32>(DIAG_DR) * flux_at(fd, p + DIAG_UL, n).w
+        + vec2<f32>(DIAG_DL) * flux_at(fd, p + DIAG_UR, n).z
+        + vec2<f32>(DIAG_UR) * flux_at(fd, p + DIAG_DL, n).y
+        + vec2<f32>(DIAG_UL) * flux_at(fd, p + DIAG_DR, n).x;
+    flow = flow + 0.5 * (out_v + in_v);
     return flow;
 }
 
@@ -322,12 +351,11 @@ fn inflow(fl: texture_2d<f32>, fd: texture_2d<f32>, p: vec2<i32>, n: i32) -> f32
         + flux_at(fl, p + DIR_R, n).x
         + flux_at(fl, p + DIR_T, n).w
         + flux_at(fl, p + DIR_B, n).z;
-    if (pipes8()) {
-        i = i + flux_at(fd, p + DIAG_UL, n).w
-            + flux_at(fd, p + DIAG_UR, n).z
-            + flux_at(fd, p + DIAG_DL, n).y
-            + flux_at(fd, p + DIAG_DR, n).x;
-    }
+    i = i + flux_at(fd, p + DIAG_UL, n).w
+        + flux_at(fd, p + DIAG_UR, n).z
+        + flux_at(fd, p + DIAG_DL, n).y
+        + flux_at(fd, p + DIAG_DR, n).x;
+    
     return i;
 }
 
@@ -335,10 +363,9 @@ fn inflow(fl: texture_2d<f32>, fd: texture_2d<f32>, p: vec2<i32>, n: i32) -> f32
 fn outflow(fl: texture_2d<f32>, fd: texture_2d<f32>, p: vec2<i32>) -> f32 {
     let f = textureLoad(fl, p, 0);
     var o = f.x + f.y + f.z + f.w;
-    if (pipes8()) {
-        let g = textureLoad(fd, p, 0);
-        o = o + g.x + g.y + g.z + g.w;
-    }
+    let g = textureLoad(fd, p, 0);
+    o = o + g.x + g.y + g.z + g.w;
+    
     return o;
 }
 
@@ -356,7 +383,7 @@ fn velocity(flow: vec2<f32>, depth: f32, cell: f32, max_speed: f32) -> vec2<f32>
 
 @group(0) @binding(1) var state_in: texture_2d<f32>;
 @group(0) @binding(2) var flux: texture_2d<f32>;
-@group(0) @binding(3) var flux_d: texture_2d<f32>; // diagonal pipes, PIPES8 only
+@group(0) @binding(3) var flux_d: texture_2d<f32>; // diagonal pipes
 @group(0) @binding(4) var ground: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read> MATS: array<vec4<f32>>;
 @group(0) @binding(6) var state_out: texture_storage_2d<rgba32float, write>;
@@ -413,11 +440,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let flow = net_flow(flux, flux_d, p, n);
     let q = length(flow) / P.cell;
 
-    // Steepest-descent (upwind) slope over 8 neighbours, not a central difference: central
-    // differences ignore the centre texel, so odd and even texels decouple into a checkerboard,
-    // and 4-neighbour descent etches axis-aligned rills.
-    // Never erode below the lowest neighbour either: that is what digs isolated pits.
-    var drop = 0.0;      // steepest drop per metre
+    // Never erode below the lowest neighbour: that is what digs isolated pits.
     var floor_room = 0.0; // height above the lowest neighbour
     for (var dy = -1; dy <= 1; dy = dy + 1) {
         for (var dx = -1; dx <= 1; dx = dx + 1) {
@@ -425,21 +448,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
             let dh = s.x - height_at(p + vec2<i32>(dx, dy), n);
-            var d = P.cell;
-            if (dx != 0 && dy != 0) {
-                d = P.cell * 1.41421356;
-            }
-            drop = max(drop, dh / d);
             floor_room = max(floor_room, dh);
         }
     }
-    if (pipes8()) {
-        // Isotropic mode: D-infinity facet slope (Tarboton) instead of the D8 maximum. The steepest
-        // descent over the 8 triangular facets around the texel has a continuous direction, so
-        // erosion no longer rewards carving exactly along the 8 neighbour directions; it still
-        // uses the centre texel, so odd/even texels stay coupled.
-        drop = dinf_slope(p, n, s.x);
-    }
+    // D-infinity facet slope (Tarboton): steepest descent over the 8 triangular facets around the
+    // texel. Upwind and centre-based (a central difference decouples odd/even texels into a
+    // checkerboard), and its direction is continuous, so erosion does not reward carving exactly
+    // along the 8 neighbour directions the way the D8 maximum did.
+    let drop = dinf_slope(p, n, s.x);
+    
     let gx = drop;
     let gy = 0.0;
     let g2 = gx * gx + gy * gy;
@@ -463,7 +480,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sed = s.z;
     var loose = s.w;
     if (cap > sed) {
-        let b = biome_texel(p);
+        let b = ground_biome(ground, p);
         var k = MATS[surface_material(h, loose, gd.y, b)].x * biome_row(b, 2u).y;
         if (P.hetero > 0.0) {
             // Rock heterogeneity: harder and softer patches at ~20-200 m. Without it, the base is

@@ -137,11 +137,16 @@ Lessons from tuning (each one was a visible artifact):
 - The material buffer is also the biome table: material rows (erodibility, talus, abrasion, 0), then
   5 rows per biome from `biome_base`: (relief, ridge, plateau, base) · (plateau step, rain×, soil×,
   warp×) · (strata m, cover, wind×, hills) · cumulative rock weights 1–4 · 5–8.
-- Biome at a texel is a pure function: `hash(cell of uv in a biome_grid² grid, seed) % count`
-  (`common/biome.wgsl`). Every kernel and level agrees without a biome texture; swapping in a
-  painted/jittered biome-id texture later only changes `biome_texel`.
-- `base_height` evaluates the shared noise once, then shapes it per biome and blends the ≤4
-  surrounding cells with a smoothstep seam (`biome_edge`, fraction of a cell; 0 = hard step).
+- Biome layout (CP5.12): Voronoi. One hash-jittered seed per square of a biome_grid² lattice; a
+  texel belongs to its nearest seed (3×3 search) and the seed's square picks the biome by hash
+  (`common/biome.wgsl`, `biome_texel`). `level_init` caches the id in ground.z (ground is now
+  rgba32float) and sim kernels read it with `ground_biome`, since the lookup is 9 hashes.
+- `base_height` evaluates the shared noise once, then shapes it per biome and blends nearby seeds:
+  weight = 1 − smoothstep(0, biome_edge, d_i − d_nearest) in lattice units, normalised (0 = hard).
+  Massif and tableland envelopes are centred on the cell's seed.
+- MATS row 7 per biome (BIOME_ROWS 8): plateau riser sharpness, caprock fraction, tableland height.
+  `flags` bit 1 (`FLAG_CAP_BIOMES`) tells the hillslope kernel to read neighbour biomes for the
+  caprock no-creep rule; without caprock biomes it skips those reads.
 - `level_init`: rain, soil and strata warp × the biome's multipliers. `erode_water`: erodibility ×
   cover. `wind_lift`: lift and abrasion × wind. `rock_at`: biome's strata thickness and rock weights.
 - Material cache alpha = biome id. The classic presets are a single neutral biome (grid 1, edge 0),
@@ -174,12 +179,12 @@ Lessons from tuning (each one was a visible artifact):
 
 ## 8-direction pipes — CP5.10b
 
-- Optional second flux texture holding the diagonal pipes (UL, UR, DL, DR), enabled by `flags`
-  bit 2 (`PIPES8`). Gravity conductance is 0.8 axis / 0.2 diagonal: the isotropic 9-point Laplacian
+- Second flux texture holding the diagonal pipes (UL, UR, DL, DR). Since CP5.12 the only
+  implementation (the 4-pipe path and the `PIPES8` flag are gone). Gravity conductance is 0.8 axis / 0.2 diagonal: the isotropic 9-point Laplacian
   (4:1), scaled to keep the total. Velocity sums f·d with unnormalised d, because diagonal water
   travels √2·l.
-- Momentum now advects the cell velocity vector (bilinear at the backtrace) and splits v·h·l
-  exactly between the two bracketing pipes, D∞ style: 45° sectors with 8 pipes, 90° with 4.
+- Momentum advects the cell velocity vector (bilinear at the backtrace) and deposits v·h·l over the
+  pipes in the gravity-response pattern (CP5.10d; the 2-pipe D∞ split locked rivers to 8 axes).
 - Without diagonals, momentum stretched the 4-pipe staircase into right-angle bends (isotropy
   0.564 at 4000², vs 0.595 classic).
 - Cost: ~2× flux bandwidth. Biome map 4000²: ~13.5 s vs ~10 s classic.

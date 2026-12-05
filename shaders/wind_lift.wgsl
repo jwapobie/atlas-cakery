@@ -44,7 +44,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rise = h_at(up, n) - s.x;
     let shelter = clamp(1.0 - rise / (P.wind_shelter * P.wind_hop * 2.0 * P.cell), 0.0, 1.0);
 
-    let b = biome_texel(p);
+    let b = ground_biome(ground, p);
     let wmul = biome_row(b, 2u).z;
     let loose = min(s.w, P.wind_lift * wmul * exposure * shelter);
     var abrade = 0.0;

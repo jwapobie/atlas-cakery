@@ -78,6 +78,14 @@ const ok = (cond, msg, extra = '') => {
   });
   ok(!bio.error && bio.bad === 0, 'biomes: bake is finite', bio.error || '');
   ok(bioInfo.biomes.length === 4, 'biomes: all four biomes placed', JSON.stringify(bioInfo.biomes));
+  const colShare = await page.evaluate(() => {
+    // Voronoi, not a square grid: share of x-direction biome changes in the 12 busiest columns
+    // (a 12x12 grid puts ~all of them on 11 column lines).
+    const m = window.__tf.lastMat, N = window.__tf.stats.size, col = new Array(N - 1).fill(0); let tot = 0;
+    for (let y = 0; y < N; y++) for (let x = 0; x < N - 1; x++) if (m[(y * N + x) * 4 + 3] !== m[(y * N + x + 1) * 4 + 3]) { col[x]++; tot++; }
+    return col.sort((a, b) => b - a).slice(0, 12).reduce((a, b) => a + b, 0) / tot;
+  });
+  ok(colShare < 0.3, 'biomes: Voronoi cells, not grid squares', colShare.toFixed(3));
   ok(bioInfo.granite > 0 && bioInfo.graniteOutside === 0, 'biomes: granite only in mountain cells', JSON.stringify(bioInfo));
   const bio2 = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0.3 });
   ok(bio2.stateHash === bio.stateHash && bio2.matHash === bio.matHash, 'biomes: deterministic', `${bio.stateHash}/${bio.matHash}`);
@@ -102,7 +110,7 @@ const ok = (cond, msg, extra = '') => {
   ok(noVeg.stateHash === bio.stateHash && noVeg.matFrac[7] === 0 && noVeg.matFrac[8] === 0, 'vegetation: toggle off removes it and does not touch the sim');
   await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', vegetation: true });
   // ---- momentum + 8-direction pipes: finite, deterministic, isotropic; classic path untouched
-  const classic = { size: 512, seed: 1337, erode: true, preset: 'biomes', momentum: 0, pipes8: false, micro: 0, hetero: 0 };
+  const classic = { size: 512, seed: 1337, erode: true, preset: 'biomes', momentum: 0, micro: 0, hetero: 0 };
   const clA = await bake(classic);
   const iso = () => page.evaluate(() => {
     // Mean |sin 2θ| of the water-surface flow direction on channels: isotropic 2/π ≈ 0.637, axis-locked 0.
@@ -117,26 +125,26 @@ const ok = (cond, msg, extra = '') => {
     return num / den;
   });
   const isoClassic = await iso();
-  const momA = await bake({ ...classic, momentum: 1, manning: 0.03, pipes8: true });
+  const momA = await bake({ ...classic, momentum: 1, manning: 0.03 });
   const isoMom = await iso();
-  const momB = await bake({ ...classic, momentum: 1, manning: 0.03, pipes8: true });
-  ok(!momA.error && momA.bad === 0 && momA.wetFrac < 0.3, 'momentum+8 pipes: bake is finite, no flooding', `${momA.error || ''} wet ${(momA.wetFrac * 100).toFixed(1)}%`);
-  ok(momA.stateHash === momB.stateHash, 'momentum+8 pipes: deterministic', momA.stateHash);
-  ok(momA.stateHash !== clA.stateHash, 'momentum+8 pipes: changes the result');
-  ok(isoMom > 0.6, 'momentum+8 pipes: flow directions isotropic (no x/y lock)', `${isoMom.toFixed(3)} vs classic ${isoClassic.toFixed(3)}, ideal 0.637`);
-  const wig = { ...classic, momentum: 1, manning: 0.03, pipes8: true, micro: 5, hetero: 0.5 };
+  const momB = await bake({ ...classic, momentum: 1, manning: 0.03 });
+  ok(!momA.error && momA.bad === 0 && momA.wetFrac < 0.3, 'momentum: bake is finite, no flooding', `${momA.error || ''} wet ${(momA.wetFrac * 100).toFixed(1)}%`);
+  ok(momA.stateHash === momB.stateHash, 'momentum: deterministic', momA.stateHash);
+  ok(momA.stateHash !== clA.stateHash, 'momentum: changes the result');
+  ok(isoMom > 0.6, 'momentum: flow directions isotropic (no x/y lock)', `${isoMom.toFixed(3)} vs classic ${isoClassic.toFixed(3)}, ideal 0.637`);
+  const wig = { ...classic, momentum: 1, manning: 0.03, micro: 5, hetero: 0.5 };
   const wA = await bake(wig); const isoWig = await iso(); const wB = await bake(wig);
   ok(!wA.error && wA.bad === 0 && wA.stateHash === wB.stateHash && wA.stateHash !== momA.stateHash && isoWig > 0.6, 'micro-relief + rock heterogeneity: finite, deterministic, still isotropic', `${isoWig.toFixed(3)} ${wA.stateHash}`);
   if (BIG) {
     // Where the water actually goes (discharge vectors with q > 5 m^2/s, i.e. rivers), at 2048² where
     // there are enough rivers to measure: momentum must not lock them onto the 8 pipe directions.
     // 2-pipe momentum split: c8 0.13-0.15 over 3 seeds; gravity-pattern deposit 0.05-0.07; no momentum ~0.02-0.05.
-    await bake({ ...classic, size: 2048, momentum: 1, manning: 0.03, pipes8: true, keepFlux: true });
+    await bake({ ...classic, size: 2048, momentum: 1, manning: 0.03, keepFlux: true });
     const fs8 = await page.evaluate(() => window.__tf.flowStats);
-    ok(fs8[5].c8 < 0.1, 'momentum+8 pipes (2048²): rivers not locked onto the 8 axes', JSON.stringify({ c4: fs8[5].c4, c8: fs8[5].c8 }));
+    ok(fs8[5].c8 < 0.1, 'momentum (2048²): rivers not locked onto the 8 axes', JSON.stringify({ c4: fs8[5].c4, c8: fs8[5].c8 }));
   }
   const clB = await bake(classic);
-  ok(clB.stateHash === clA.stateHash, 'classic pipes (momentum 0, 4 pipes) unchanged after momentum runs', clA.stateHash);
+  ok(clB.stateHash === clA.stateHash, 'momentum 0 bake unchanged after momentum runs', clA.stateHash);
 
   // ---- snow (post-sim): on high mountain ground, toggle and snowline behave, sim untouched
   const snowAt = () => page.evaluate(() => {

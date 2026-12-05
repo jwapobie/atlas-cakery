@@ -1,16 +1,16 @@
-// Virtual pipes, step 1: outflow flux to the 4 (or, with PIPES8, 8) neighbours.
+// Virtual pipes, step 1: outflow flux to the 8 neighbours (4 axis + 4 diagonal pipes).
 //
 //   f_i' = max(0, f_i * keep + w_i * dt * A * g * dH_i / l),  A = pipe_area * l^2
 //   scaled by K = min(1, water volume / (sum f' * dt)) so a cell never ships more than it has.
-// 4 pipes: w = 1. 8 pipes: w = 0.8 axis / 0.2 diagonal, the isotropic 9-point Laplacian (4:1)
-// scaled to keep the total conductance, so a slope drains the same way whatever its direction.
+// w = 0.8 axis / 0.2 diagonal, the isotropic 9-point Laplacian (4:1), so a slope drains the
+// same way whatever its direction. (The 4-pipe variant was removed: it staircased every flow.)
 //
 // Momentum (P.momentum > 0): classic pipes keep each pipe's own flux in place, so water has
 // inertia per pipe but momentum never travels with the water (no u.grad(u) term). With momentum,
 // the carried-over part comes from upstream instead: the cell velocity field (written by the
 // previous erode_advect) is traced back by dt and sampled bilinearly, and that momentum
-// (v * depth * l, m^3/s) is split D-infinity style between the two pipes bracketing its direction
-// (exact decomposition, so the net momentum vector is preserved). The carried-over flux is
+// (v * depth * l, m^3/s) is deposited over the pipes in the gravity-response pattern (see main;
+// the vector sum is exactly the momentum). The carried-over flux is
 // mix(f_prev, f_adv, momentum). Manning bed friction slows the carried-over part only:
 //   f_prev *= 1 / (1 + dt * g * n^2 * |v| / h^(4/3))
 //
@@ -93,23 +93,18 @@ struct ErosionParams {
 // ---- end common/erosion_params.wgsl ----
 // ---- begin common/pipes.wgsl ----
 // Virtual-pipe helpers shared by erode_water, erode_advect and moist_accum. Needs grid.wgsl and
-// erosion_params.wgsl (P.flags).
+// erosion_params.wgsl.
 //
-// Pipes: 4 axis pipes in one rgba32float flux texture (L, R, T, B), plus, with PIPES8, 4 diagonal
-// pipes in a second one (UL, UR, DL, DR). Diagonals make diagonal flow a straight line instead of
-// an x/y staircase; without them, momentum stretches the staircase into right-angle bends.
+// Pipes: 4 axis pipes in one rgba32float flux texture (L, R, T, B) and 4 diagonal pipes in a
+// second one (UL, UR, DL, DR). Diagonals make diagonal flow a straight line instead of an x/y
+// staircase (with only 4 pipes, momentum stretched the staircase into right-angle bends).
 // A pipe's flux moves water by its direction vector d (unnormalised: diagonals travel sqrt(2) l),
 // so velocity sums f * d.
 
-const PIPES8: u32 = 2u; // P.flags bit
 const DIAG_UL = vec2<i32>(-1, -1);
 const DIAG_UR = vec2<i32>(1, -1);
 const DIAG_DL = vec2<i32>(-1, 1);
 const DIAG_DR = vec2<i32>(1, 1);
-
-fn pipes8() -> bool {
-    return (P.flags & PIPES8) != 0u;
-}
 
 fn flux_at(fl: texture_2d<f32>, q: vec2<i32>, n: i32) -> vec4<f32> {
     if (!in_grid(q, n)) {
@@ -130,16 +125,14 @@ fn net_flow(fl: texture_2d<f32>, fd: texture_2d<f32>, p: vec2<i32>, n: i32) -> v
         (fl_l.y - f.x + f.y - fl_r.x) * 0.5,
         (fl_t.w - f.z + f.w - fl_b.z) * 0.5
     );
-    if (pipes8()) {
-        let g = flux_at(fd, p, n);
-        // Out along each diagonal, plus in from the opposite neighbour's pipe pointing at p.
-        let out_v = vec2<f32>(DIAG_UL) * g.x + vec2<f32>(DIAG_UR) * g.y + vec2<f32>(DIAG_DL) * g.z + vec2<f32>(DIAG_DR) * g.w;
-        let in_v = vec2<f32>(DIAG_DR) * flux_at(fd, p + DIAG_UL, n).w
-            + vec2<f32>(DIAG_DL) * flux_at(fd, p + DIAG_UR, n).z
-            + vec2<f32>(DIAG_UR) * flux_at(fd, p + DIAG_DL, n).y
-            + vec2<f32>(DIAG_UL) * flux_at(fd, p + DIAG_DR, n).x;
-        flow = flow + 0.5 * (out_v + in_v);
-    }
+    let g = flux_at(fd, p, n);
+    // Out along each diagonal, plus in from the opposite neighbour's pipe pointing at p.
+    let out_v = vec2<f32>(DIAG_UL) * g.x + vec2<f32>(DIAG_UR) * g.y + vec2<f32>(DIAG_DL) * g.z + vec2<f32>(DIAG_DR) * g.w;
+    let in_v = vec2<f32>(DIAG_DR) * flux_at(fd, p + DIAG_UL, n).w
+        + vec2<f32>(DIAG_DL) * flux_at(fd, p + DIAG_UR, n).z
+        + vec2<f32>(DIAG_UR) * flux_at(fd, p + DIAG_DL, n).y
+        + vec2<f32>(DIAG_UL) * flux_at(fd, p + DIAG_DR, n).x;
+    flow = flow + 0.5 * (out_v + in_v);
     return flow;
 }
 
@@ -149,12 +142,11 @@ fn inflow(fl: texture_2d<f32>, fd: texture_2d<f32>, p: vec2<i32>, n: i32) -> f32
         + flux_at(fl, p + DIR_R, n).x
         + flux_at(fl, p + DIR_T, n).w
         + flux_at(fl, p + DIR_B, n).z;
-    if (pipes8()) {
-        i = i + flux_at(fd, p + DIAG_UL, n).w
-            + flux_at(fd, p + DIAG_UR, n).z
-            + flux_at(fd, p + DIAG_DL, n).y
-            + flux_at(fd, p + DIAG_DR, n).x;
-    }
+    i = i + flux_at(fd, p + DIAG_UL, n).w
+        + flux_at(fd, p + DIAG_UR, n).z
+        + flux_at(fd, p + DIAG_DL, n).y
+        + flux_at(fd, p + DIAG_DR, n).x;
+    
     return i;
 }
 
@@ -162,10 +154,9 @@ fn inflow(fl: texture_2d<f32>, fd: texture_2d<f32>, p: vec2<i32>, n: i32) -> f32
 fn outflow(fl: texture_2d<f32>, fd: texture_2d<f32>, p: vec2<i32>) -> f32 {
     let f = textureLoad(fl, p, 0);
     var o = f.x + f.y + f.z + f.w;
-    if (pipes8()) {
-        let g = textureLoad(fd, p, 0);
-        o = o + g.x + g.y + g.z + g.w;
-    }
+    let g = textureLoad(fd, p, 0);
+    o = o + g.x + g.y + g.z + g.w;
+    
     return o;
 }
 
@@ -183,7 +174,7 @@ fn velocity(flow: vec2<f32>, depth: f32, cell: f32, max_speed: f32) -> vec2<f32>
 
 @group(0) @binding(1) var state_in: texture_2d<f32>;
 @group(0) @binding(2) var flux_in: texture_2d<f32>;
-@group(0) @binding(3) var flux_in_d: texture_2d<f32>; // diagonal pipes (UL, UR, DL, DR), PIPES8 only
+@group(0) @binding(3) var flux_in_d: texture_2d<f32>; // diagonal pipes (UL, UR, DL, DR)
 @group(0) @binding(4) var vel: texture_2d<f32>; // cell velocity (m/s) from the previous erode_advect
 @group(0) @binding(5) var flux_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(6) var flux_out_d: texture_storage_2d<rgba32float, write>;
@@ -238,12 +229,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = i32(P.size);
     let s = textureLoad(state_in, p, 0);
     let H = s.x + s.y;
-    let eight = pipes8();
     var f0 = textureLoad(flux_in, p, 0);
-    var g0 = vec4<f32>(0.0);
-    if (eight) {
-        g0 = textureLoad(flux_in_d, p, 0);
-    }
+    var g0 = textureLoad(flux_in_d, p, 0);
 
     if (P.momentum > 0.0) {
         let v = vel_at(p, n);
@@ -261,7 +248,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let m = vu * max(s.y, 0.0) * P.cell; // momentum as a flow vector, m^3/s
         var fa = vec4<f32>(0.0);
         var fd = vec4<f32>(0.0);
-        if (eight && dot(m, m) > 0.0) {
+        if (dot(m, m) > 0.0) {
             // Deposit momentum in the same pattern a surface slope along m would push water:
             // pipe k gets c_k * max(0, m.o_k) (o_k = neighbour offset, c = 0.8 axis / 0.2 diagonal).
             // That response is isotropic (vector sum (0.8 + 0.4)|m| along m at every angle, and the
@@ -274,30 +261,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let c = select(0.8, 0.2, (j & 1u) == 1u);
                 add_pipe(&fa, &fd, j, sc * c * max(dot(mh, o), 0.0));
             }
-        } else if (dot(m, m) > 0.0) {
-            // Bracketing pipes: sectors of 45 degrees (8 pipes) or 90 degrees (4 pipes).
-            let ang = atan2(m.y, m.x); // -pi..pi, counter-clockwise in texel space
-            let sstep = select(2u, 1u, eight);
-            let sector_f = floor((ang + 6.28318531) / (0.78539816 * f32(sstep)));
-            let k0 = (u32(sector_f) * sstep) & 7u;
-            let k1 = (k0 + sstep) & 7u;
-            let d0 = pipe_dir(k0);
-            let d1 = pipe_dir(k1);
-            // m = alpha d0 + beta d1, alpha, beta >= 0.
-            let det = d0.x * d1.y - d0.y * d1.x;
-            let alpha = max((m.x * d1.y - m.y * d1.x) / det, 0.0);
-            let beta = max((d0.x * m.y - d0.y * m.x) / det, 0.0);
-            add_pipe(&fa, &fd, k0, alpha);
-            add_pipe(&fa, &fd, k1, beta);
         }
         f0 = mix(f0, fa, P.momentum);
         g0 = mix(g0, fd, P.momentum);
     }
 
     let k = P.dt * P.pipe_area * P.cell * P.gravity; // dt * (pipe_area * l^2) * g / l
-    // 8 pipes: 4:1 axis:diagonal conductance on the head difference, the isotropic 9-point
-    // Laplacian weights. The momentum deposit above uses the same pattern.
-    let ka = select(k, k * 0.8, eight);
+    // 4:1 axis:diagonal conductance on the head difference, the isotropic 9-point Laplacian
+    // weights. The momentum deposit above uses the same pattern.
+    let ka = k * 0.8;
     let kd = k * 0.2;
     var keep = 1.0 - P.flux_damping;
     if (P.manning > 0.0) {
@@ -315,15 +287,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         max(0.0, f0.z * keep + ka * (H - surface_at(p + DIR_T, n, s.x))),
         max(0.0, f0.w * keep + ka * (H - surface_at(p + DIR_B, n, s.x)))
     );
-    var g = vec4<f32>(0.0);
-    if (eight) {
-        g = vec4<f32>(
-            max(0.0, g0.x * keep + kd * (H - surface_at(p + DIAG_UL, n, s.x))),
-            max(0.0, g0.y * keep + kd * (H - surface_at(p + DIAG_UR, n, s.x))),
-            max(0.0, g0.z * keep + kd * (H - surface_at(p + DIAG_DL, n, s.x))),
-            max(0.0, g0.w * keep + kd * (H - surface_at(p + DIAG_DR, n, s.x)))
-        );
-    }
+    var g = vec4<f32>(
+        max(0.0, g0.x * keep + kd * (H - surface_at(p + DIAG_UL, n, s.x))),
+        max(0.0, g0.y * keep + kd * (H - surface_at(p + DIAG_UR, n, s.x))),
+        max(0.0, g0.z * keep + kd * (H - surface_at(p + DIAG_DL, n, s.x))),
+        max(0.0, g0.w * keep + kd * (H - surface_at(p + DIAG_DR, n, s.x)))
+    );
 
     let total = f.x + f.y + f.z + f.w + g.x + g.y + g.z + g.w;
     let volume = max(s.y, 0.0) * P.cell * P.cell;
@@ -333,7 +302,5 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         g = g * K;
     }
     textureStore(flux_out, p, f);
-    if (eight) {
-        textureStore(flux_out_d, p, g);
-    }
+    textureStore(flux_out_d, p, g);
 }
