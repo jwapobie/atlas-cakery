@@ -232,6 +232,7 @@ async function bake(c) {
       vegetation: c.vegetation,
       snow: c.snow,
       keepMoist: !!c.keepMoist,
+      keepFlux: !!c.keepFlux,
       biomes: biomesOf(c),
       bake: { steps, levels: c.levels ?? DEFAULT_BAKE.levels, fillDepth: c.fillDepth, pipes8: !!c.pipes8, ...pre.bake, ...(c.bakeX ?? {}) },
       erosion: {
@@ -250,6 +251,27 @@ async function bake(c) {
       },
     }, (p) => log(`baking ${N}²  level ${p.level} (${p.size}²)  step ${p.step}/${p.steps}  total ${p.done}/${p.totalSteps}`));
     stateTex = r.stateTex; timings = r.timings; gpuMs = r.gpuMs; matTex = r.matTex;
+    if (r.flux) {
+      // Diagnostic (tests): discharge-weighted flow direction from the outgoing pipe fluxes.
+      // Pipes: A = (L, R, T, B), D = (UL, UR, DL, DR); +y is down. c4 = mean cos 4θ (+ axis, − diagonal),
+      // c8 = mean cos 8θ (+ either 8-axis), hist = 16 bins mod 90°. Only cells with |q| > qMin.
+      const A = await baker.readback(r.flux.F, N, 4); r.flux.F.destroy();
+      const D = r.flux.FD ? await baker.readback(r.flux.FD, N, 4) : null; if (r.flux.FD) r.flux.FD.destroy();
+      const s2 = Math.SQRT1_2, out = {};
+      for (const qMin of [0.5, 5]) {
+        let c4 = 0, c8 = 0, w = 0; const hist = new Array(16).fill(0);
+        for (let i = 0; i < N * N; i++) {
+          const j = i * 4; let vx = A[j + 1] - A[j], vy = A[j + 3] - A[j + 2];
+          if (D) { vx += s2 * (D[j + 1] + D[j + 3] - D[j] - D[j + 2]); vy += s2 * (D[j + 2] + D[j + 3] - D[j] - D[j + 1]); }
+          const q = Math.hypot(vx, vy) / cfg_cell(); if (q < qMin) continue;
+          const th = Math.atan2(vy, vx); c4 += Math.cos(4 * th); c8 += Math.cos(8 * th); w++;
+          const m = ((th % (Math.PI / 2)) + Math.PI / 2) % (Math.PI / 2); hist[Math.min(15, Math.floor(m / (Math.PI / 2) * 16))]++;
+        }
+        out[qMin] = { c4: +(c4 / w).toFixed(3), c8: +(c8 / w).toFixed(3), n: w, hist: hist.map((h) => Math.round(h * 1600 / w) / 100) };
+      }
+      window.__tf.flowStats = out;
+      function cfg_cell() { return c.worldSize / N; }
+    }
     if (r.moistTex) {
       // Diagnostic (tests): percentiles of the time-averaged discharge, to calibrate q_ref.
       const mo = await baker.readback(r.moistTex, N, 2);

@@ -381,6 +381,7 @@ export class Baker {
 		const dummy = this.tex('dummy', 1, 'rgba32float');
 		const dummyR = this.tex('dummy r', 1, 'r32float');
 		const dummyRG = this.tex('dummy rg', 1, 'rg32float');
+		let fluxKeep = null;
 		let moist = null; // finest level: [a, b] rg32float sums of (water, discharge)
 
 		const timings = [];
@@ -505,10 +506,10 @@ export class Baker {
 				onProgress({ level: li, size: n, step: s, steps: steps[li], done, totalSteps });
 			}
 			if (moist) { moist[1 - mc].destroy(); moist = moist[mc]; }
-			F[0].destroy();
-			F[1].destroy();
-			FD[0].destroy();
-			FD[1].destroy();
+			// Diagnostic (keepFlux): hand the finest level's current flux pair to the caller.
+			const keep = cfg.keepFlux && li === levels.length - 1;
+			if (keep) fluxKeep = { F: F[b], FD: B.pipes8 ? FD[b] : null };
+			for (const t of [F[0], F[1], FD[0], FD[1]]) if (!keep || (t !== fluxKeep.F && t !== fluxKeep.FD)) t.destroy();
 			S[1 - a].destroy();
 			lift.destroy();
 			vel.destroy();
@@ -536,7 +537,7 @@ export class Baker {
 		prev.base.destroy();
 		const moistTex = moist;
 		if (moistTex && !cfg.keepMoist) moistTex.destroy();
-		return { stateTex: prev.state, matTex, moistTex: cfg.keepMoist ? moistTex : null, size: N, timings, gpuMs: performance.now() - t0 };
+		return { stateTex: prev.state, matTex, moistTex: cfg.keepMoist ? moistTex : null, flux: fluxKeep, size: N, timings, gpuMs: performance.now() - t0 };
 	}
 
 	// World layer mask (rgba16float): (rock w, cliff w, path w, path target delta). One per cache.

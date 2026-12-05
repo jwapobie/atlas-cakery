@@ -122,10 +122,18 @@ const ok = (cond, msg, extra = '') => {
   ok(!momA.error && momA.bad === 0 && momA.wetFrac < 0.3, 'momentum+8 pipes: bake is finite, no flooding', `${momA.error || ''} wet ${(momA.wetFrac * 100).toFixed(1)}%`);
   ok(momA.stateHash === momB.stateHash, 'momentum+8 pipes: deterministic', momA.stateHash);
   ok(momA.stateHash !== clA.stateHash, 'momentum+8 pipes: changes the result');
-  ok(isoMom > 0.62 && isoMom > isoClassic, 'momentum+8 pipes: flow directions isotropic (no x/y lock)', `${isoMom.toFixed(3)} vs classic ${isoClassic.toFixed(3)}, ideal 0.637`);
+  ok(isoMom > 0.6, 'momentum+8 pipes: flow directions isotropic (no x/y lock)', `${isoMom.toFixed(3)} vs classic ${isoClassic.toFixed(3)}, ideal 0.637`);
   const wig = { ...classic, momentum: 1, manning: 0.03, pipes8: true, micro: 5, hetero: 0.5 };
   const wA = await bake(wig); const isoWig = await iso(); const wB = await bake(wig);
   ok(!wA.error && wA.bad === 0 && wA.stateHash === wB.stateHash && wA.stateHash !== momA.stateHash && isoWig > 0.62, 'micro-relief + rock heterogeneity: finite, deterministic, still isotropic', `${isoWig.toFixed(3)} ${wA.stateHash}`);
+  if (BIG) {
+    // Where the water actually goes (discharge vectors with q > 5 m^2/s, i.e. rivers), at 2048² where
+    // there are enough rivers to measure: momentum must not lock them onto the 8 pipe directions.
+    // 2-pipe momentum split: c8 0.13-0.15 over 3 seeds; gravity-pattern deposit 0.05-0.07; no momentum ~0.02-0.05.
+    await bake({ ...classic, size: 2048, momentum: 1, manning: 0.03, pipes8: true, keepFlux: true });
+    const fs8 = await page.evaluate(() => window.__tf.flowStats);
+    ok(fs8[5].c8 < 0.1, 'momentum+8 pipes (2048²): rivers not locked onto the 8 axes', JSON.stringify({ c4: fs8[5].c4, c8: fs8[5].c8 }));
+  }
   const clB = await bake(classic);
   ok(clB.stateHash === clA.stateHash, 'classic pipes (momentum 0, 4 pipes) unchanged after momentum runs', clA.stateHash);
 

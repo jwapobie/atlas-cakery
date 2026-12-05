@@ -261,7 +261,20 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let m = vu * max(s.y, 0.0) * P.cell; // momentum as a flow vector, m^3/s
         var fa = vec4<f32>(0.0);
         var fd = vec4<f32>(0.0);
-        if (dot(m, m) > 0.0) {
+        if (eight && dot(m, m) > 0.0) {
+            // Deposit momentum in the same pattern a surface slope along m would push water:
+            // pipe k gets c_k * max(0, m.o_k) (o_k = neighbour offset, c = 0.8 axis / 0.2 diagonal).
+            // That response is isotropic (vector sum (0.8 + 0.4)|m| along m at every angle, and the
+            // same spread), whereas a 2-pipe D-inf split sends exact 8-direction flow to one
+            // neighbour only: those channels stayed sharpest and rivers locked onto the 8 axes.
+            let mh = normalize(m);
+            let sc = length(m) / 1.2;
+            for (var j = 0u; j < 8u; j++) {
+                let o = pipe_dir(j);
+                let c = select(0.8, 0.2, (j & 1u) == 1u);
+                add_pipe(&fa, &fd, j, sc * c * max(dot(mh, o), 0.0));
+            }
+        } else if (dot(m, m) > 0.0) {
             // Bracketing pipes: sectors of 45 degrees (8 pipes) or 90 degrees (4 pipes).
             let ang = atan2(m.y, m.x); // -pi..pi, counter-clockwise in texel space
             let sstep = select(2u, 1u, eight);
@@ -282,6 +295,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let k = P.dt * P.pipe_area * P.cell * P.gravity; // dt * (pipe_area * l^2) * g / l
+    // 8 pipes: 4:1 axis:diagonal conductance on the head difference, the isotropic 9-point
+    // Laplacian weights. The momentum deposit above uses the same pattern.
     let ka = select(k, k * 0.8, eight);
     let kd = k * 0.2;
     var keep = 1.0 - P.flux_damping;
@@ -289,7 +304,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Bed friction on the carried-over momentum only (gravity still pushes freely each step),
         // so flow settles at the Manning terminal velocity instead of stalling. Implicit in speed.
         let h = max(s.y, 0.01);
-        let speed = (f0.x + f0.y + f0.z + f0.w + g0.x + g0.y + g0.z + g0.w) / (P.cell * h);
+        // Vector speed of the carried flow (a per-pipe volume sum would read diagonal flow as slower).
+        let fv = vec2<f32>(f0.y - f0.x, f0.w - f0.z) + vec2<f32>(g0.y + g0.w - g0.x - g0.z, g0.z + g0.w - g0.x - g0.y);
+        let speed = length(fv) / (P.cell * h);
         keep = keep / (1.0 + P.dt * P.gravity * P.manning * P.manning * speed / pow(h, 4.0 / 3.0));
     }
     var f = vec4<f32>(

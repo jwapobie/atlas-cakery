@@ -354,3 +354,17 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
   hashes are unchanged. 4000² biome map: channels visibly wander, the straight diagonal runs break up; isotropy
   unchanged (c8 0.006→0.008), bake 14.4→15.3 s (noise ±0.4).
 - Tests: classic-vs-momentum isotropy test pins micro/hetero 0; new test for micro+hetero finite/deterministic/isotropic.
+
+## 2026-12-04 — CP5.10d: momentum no longer locks rivers onto the 8 pipe directions (verified)
+- jwap: with momentum 1 rivers still favour the diagonals; momentum 0 looks better. My earlier metric (water-surface
+  slope) missed it. New diagnostic `keepFlux` → `__tf.flowStats`: discharge-vector directions from the final pipe
+  fluxes (c4/c8/hist, q > 0.5 and q > 5 m²/s). 2048² rivers: momentum 0 c8 0.02–0.05, momentum 1 c8 0.13–0.15
+  (3 seeds), peaks at 0° and 45°.
+- Cause: the advected momentum was split D∞-style into the 2 bracketing pipes. Flow exactly along a pipe goes to ONE
+  neighbour (no spreading) while in-between angles split over two, so 8-direction channels stayed sharpest and won.
+- Fix: deposit momentum in the same pattern a surface slope along it would push water: pipe k gets
+  c_k·max(0, m̂·o_k) (0.8 axis / 0.2 diagonal, the isotropic 9-point weights), scaled to |m|/1.2. Vector sum is exactly
+  m and the spread is the same at every angle. Rivers c8 0.05–0.07 (3 seeds). Manning speed now uses the vector speed.
+- Tried and rejected: unit/half diagonal vector weights and slope-equal conductances (swapped the bias to diagonals
+  or axes, and broke momentum-0 isotropy); a (1+cos)² kernel over 8 pipes (still diagonal-heavy).
+- Tests: --big adds the 2048² river-direction check (c8 < 0.1); the 512² surface-slope check is just a sanity bound now.
