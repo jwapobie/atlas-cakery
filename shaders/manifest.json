@@ -744,6 +744,22 @@
           "format": "rg32float",
           "access": "write",
           "dimension": "2d"
+        },
+        {
+          "binding": 6,
+          "kind": "storage_texture",
+          "name": "last_h",
+          "format": "r32float",
+          "access": "read_write",
+          "dimension": "2d"
+        },
+        {
+          "binding": 7,
+          "kind": "storage_texture",
+          "name": "dist",
+          "format": "r32float",
+          "access": "read_write",
+          "dimension": "2d"
         }
       ],
       "params": "erosion"
@@ -808,6 +824,21 @@
           "kind": "texture",
           "name": "wind",
           "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 7,
+          "kind": "texture",
+          "name": "dist",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 8,
+          "kind": "storage_texture",
+          "name": "veg_out",
+          "format": "rgba8unorm",
+          "access": "write",
           "dimension": "2d"
         }
       ],
@@ -1299,6 +1330,10 @@
         },
         {
           "name": "wind_rain_base",
+          "type": "f32"
+        },
+        {
+          "name": "veg_disturb",
           "type": "f32"
         }
       ]

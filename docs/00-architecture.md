@@ -126,7 +126,8 @@ Lessons from tuning (each one was a visible artifact):
   lift; `wind_settle` lands it `wind_hop` texels downwind via a bilinear gather. Wind flips the
   state parity, so the host keeps bind groups for both parities.
 - `derive_material` → `rgba8unorm` material cache: (id, L/8 m, water/4 m, biome id). This is the cache
-  the realtime layers and renderers read.
+  the realtime layers and renderers read. Since CP5.14 also `veg_out` (cover, trees, soil moisture,
+  bare id), see Vegetation cover.
 - Presets (`web/bake.js` `PRESETS`): alpine (granite/limestone, wet, calm) and mesa (sandstone/
   shale, thin strata, dry, windy).
 - Cost: strata lookups add ~12%, wind ~2.5%. Coarse steps cut 2400 → 2000 to hold the budget:
@@ -165,6 +166,25 @@ Lessons from tuning (each one was a visible artifact):
   `q_ref` = 4 m²/s.
 - Grass and forest floor are special material ids after the path, so `rock_frac` treats them as
   non-rock. Nothing feeds back into the sim (vegetation off leaves the state hash unchanged).
+
+## Vegetation cover — as rebuilt in CP5.14 (continuous, still post-sim)
+
+- `moist_accum` also tracks disturbance: two `r32float` read-write textures, last height (+10⁴ m so
+  0 = unset) and Σ|Δh| between samples. +128 MB at 4000², no ping-pong.
+- `derive_material` writes a second `rgba8unorm` texture `veg_out` = (ground cover, tree cover, soil
+  moisture, bare material id). The material id is still written (trees > 0.5 → tree material, else
+  cover > 0.5 → ground cover material) for the detail layers; renderers blend with veg_out.
+- moisture = rain× (wind-moistened, biome rain blended across borders) × (0.5 + 0.5 soil holding)
+  + 2 wetness + 0.8 sheet flow (local mean discharge). cover = water ramp (0 … 1.3 × vegMoist) ×
+  soil (0.4 floor) × slope (fades vegSlope … 1.8×) × height (to 0.3× above the treeline) × ponding
+  × stability (loose ground only; Σ|Δh| per sample ×3 near repose vs `veg_disturb` 0.3 m) × ~60 m
+  fBm patchiness.
+- Rows 5–7 are blended across Voronoi borders (weights over 0.35 lattice units on a 300 m-warped
+  position); ids from the heaviest biome. Row 6.w = tree material, 7.w = tree cover threshold
+  (forest: grass + 'forest floor' at 0.45). Trees ramp over threshold −0.1 … +0.4 with 20 m stand
+  noise, and depend less on soil depth than ground cover (open woodland on wet rock).
+- Display (`groundColor` in index.html): bare colour (loose sediment darkened by soil moisture) →
+  grass (dry yellow-green … lush by moisture) by cover → forest by tree cover. Snow/path flat.
 
 ## Snow and massifs — as built in CP5.9
 

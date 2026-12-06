@@ -424,3 +424,27 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
 - Tests: five biomes, lowlands ring/plateau check, wind field finite/inward/drying. 4000² biome map 16.0 s
   (Voronoi alone 15.7 s); alpine --big 14.7 s (machine still in its slow state).
 - Gotchas: `meta` and `target` are reserved words in WGSL; no "name:" patterns in erosion_params comments.
+
+## 2026-12-06 — CP5.14: continuous vegetation cover from moisture + soil condition (verified)
+- jwap: huge mounds of dry dead sediment around the mountains, and the dark-green vegetation boundary is sharp and
+  unnatural; generate coverage from wind moisture, ground moisture and the thickness/condition of the sediment.
+- Was: a per-texel AND of hard thresholds (soil ≥, slope ≤, moisture ≥ …) → one material id, rendered flat.
+- Now `derive_material` computes cover 0..1 and tree cover 0..1 into a new `veg_out` texture (+ soil moisture, bare
+  id); the material id is the dominant layer. Factors: moisture (wind-moistened rain blended across cell borders ×
+  soil holding + river wetness + sheet flow), soil depth (floor 0.4), slope, altitude (alpine cover above the
+  treeline instead of none), ponding, stability, fBm patchiness. See docs/00-architecture.md "Vegetation cover".
+- Sediment condition: `moist_accum` sums |Δh| between moisture samples (read-write r32float pair). Loose ground
+  that keeps moving (×3 near repose) loses cover against `veg_disturb` 0.3 m/sample. Bedrock still lowering under
+  the sim doesn't count (it made whole mountain cells bare at 0.05).
+- Hard edges fixed at the source: veg rules and the biome rain multiplier are blended across Voronoi borders
+  (they stepped along straight cell edges); forest = grass ground cover + trees ramping in over a wide band with
+  stand noise, and trees lean less on soil depth (the old forest was dark blobs on soil pockets).
+- Mountains treeline 650 → 780 m (was set before the +180 m plateau lift).
+- Renderer: groundColor blends bare → grass (dry … lush by moisture) → forest; loose sediment darkens when damp.
+- Finding, not fixed: the biggest tan domes are plains/mountain cells buried under 80–155 m of loose sediment, made by
+  the hillslope/thermal pass (thermal 0 → mountain mean loose 21.7 → 4.2 m, plains 24.9 → 10.9 m; wind off: no
+  change). They also sit in the wind's rain shadow (rain × 0.25–0.4), so they stay sparse dry grass.
+- 2048² biome map: bare-sediment texels 37.6% → 28.5%, grass 18.5% → 29.3%. 4000² biome map 16.1 s (16.1 before,
+  same session). Tests: forest may spill < 10% over borders (3.2%), mesa snow < 5% (blended climate: 4.4%), new
+  continuous-cover / disturbance / toggle-clears-cover checks. All pass incl. --big.
+- Gotcha: `patch` is a reserved word in WGSL too.

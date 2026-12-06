@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-05T07:28:55.765Z",
+  "generatedAt": "2026-12-06T20:20:20.435Z",
   "kernels": {
     "base_height": {
       "entry": "main",
@@ -1007,9 +1007,16 @@
           "wgslType": "f32",
           "offset": 188,
           "size": 4
+        },
+        {
+          "name": "veg_disturb",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 192,
+          "size": 4
         }
       ],
-      "paramsBytes": 192,
+      "paramsBytes": 208,
       "paramSet": "erosion",
       "source": "kernels/erode_flux.wgsl"
     },
@@ -1417,9 +1424,16 @@
           "wgslType": "f32",
           "offset": 188,
           "size": 4
+        },
+        {
+          "name": "veg_disturb",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 192,
+          "size": 4
         }
       ],
-      "paramsBytes": 192,
+      "paramsBytes": 208,
       "paramSet": "erosion",
       "source": "kernels/erode_water.wgsl"
     },
@@ -1828,9 +1842,16 @@
           "wgslType": "f32",
           "offset": 188,
           "size": 4
+        },
+        {
+          "name": "veg_disturb",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 192,
+          "size": 4
         }
       ],
-      "paramsBytes": 192,
+      "paramsBytes": 208,
       "paramSet": "erosion",
       "source": "kernels/erode_advect.wgsl"
     },
@@ -2224,9 +2245,16 @@
           "wgslType": "f32",
           "offset": 188,
           "size": 4
+        },
+        {
+          "name": "veg_disturb",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 192,
+          "size": 4
         }
       ],
-      "paramsBytes": 192,
+      "paramsBytes": 208,
       "paramSet": "erosion",
       "source": "kernels/wind_lift.wgsl"
     },
@@ -2614,9 +2642,16 @@
           "wgslType": "f32",
           "offset": 188,
           "size": 4
+        },
+        {
+          "name": "veg_disturb",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 192,
+          "size": 4
         }
       ],
-      "paramsBytes": 192,
+      "paramsBytes": 208,
       "paramSet": "erosion",
       "source": "kernels/wind_settle.wgsl"
     },
@@ -2672,6 +2707,22 @@
           "name": "moist_out",
           "format": "rg32float",
           "access": "write",
+          "dimension": "2d"
+        },
+        {
+          "binding": 6,
+          "kind": "storage_texture",
+          "name": "last_h",
+          "format": "r32float",
+          "access": "read_write",
+          "dimension": "2d"
+        },
+        {
+          "binding": 7,
+          "kind": "storage_texture",
+          "name": "dist",
+          "format": "r32float",
+          "access": "read_write",
           "dimension": "2d"
         }
       ],
@@ -3011,9 +3062,16 @@
           "wgslType": "f32",
           "offset": 188,
           "size": 4
+        },
+        {
+          "name": "veg_disturb",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 192,
+          "size": 4
         }
       ],
-      "paramsBytes": 192,
+      "paramsBytes": 208,
       "paramSet": "erosion",
       "source": "kernels/moist_accum.wgsl"
     },
@@ -3076,6 +3134,21 @@
           "name": "wind",
           "sampleType": "unfilterable-float",
           "dimension": "2d"
+        },
+        {
+          "binding": 7,
+          "kind": "texture",
+          "name": "dist",
+          "sampleType": "unfilterable-float",
+          "dimension": "2d"
+        },
+        {
+          "binding": 8,
+          "kind": "storage_texture",
+          "name": "veg_out",
+          "format": "rgba8unorm",
+          "access": "write",
+          "dimension": "2d"
         }
       ],
       "params": [
@@ -3414,9 +3487,16 @@
           "wgslType": "f32",
           "offset": 188,
           "size": 4
+        },
+        {
+          "name": "veg_disturb",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 192,
+          "size": 4
         }
       ],
-      "paramsBytes": 192,
+      "paramsBytes": 208,
       "paramSet": "erosion",
       "source": "kernels/derive_material.wgsl"
     },
@@ -4153,9 +4233,16 @@
           "wgslType": "f32",
           "offset": 188,
           "size": 4
+        },
+        {
+          "name": "veg_disturb",
+          "type": "f32",
+          "wgslType": "f32",
+          "offset": 192,
+          "size": 4
         }
       ],
-      "paramsBytes": 192,
+      "paramsBytes": 208,
       "paramSet": "erosion",
       "source": "kernels/wind_field.wgsl"
     }

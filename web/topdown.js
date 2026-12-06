@@ -14,7 +14,7 @@ module.exports = `(() => {
     let sh = Math.max(0, (nx * L[0] + ny * L[1] + nz * L[2]) / (nl * ll));
     const w = st[(sy * N + sx) * 4 + 1];
     const mat = window.__tf.lastMat;
-    const base = mat ? window.__tf.palette[mat[(sy * N + sx) * 4]] : [0.8, 0.78, 0.72];
+    const base = mat ? window.__tf.groundColor(mat, sy * N + sx) : [0.8, 0.78, 0.72];
     const lit = 0.3 + 0.85 * sh;
     let r = 255 * base[0] * lit, g = 255 * base[1] * lit, b = 255 * base[2] * lit;
     const t = Math.min(1, Math.max(0, (w - 0.03) / 0.5)) * 0.8;

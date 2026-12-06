@@ -108,7 +108,7 @@
 import * as THREE from 'three/webgpu';
 import { Fn, uv, positionLocal, vec3, vec4, ivec2, vec2, float, texture, uniform, normalize, clamp, round, mix, smoothstep, select, step } from 'three/tsl';
 import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/controls/OrbitControls.js';
-import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION, MATERIALS, PRESETS, LAYERS, DEFAULT_LAYERS, BIOMES, DEFAULT_BIOMES, PATH_MATERIAL } from './bake.js';
+import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION, MATERIALS, PRESETS, LAYERS, DEFAULT_LAYERS, BIOMES, DEFAULT_BIOMES, PATH_MATERIAL, SNOW_MATERIAL } from './bake.js';
 
 const $ = (id) => document.getElementById(id);
 const statsEl = $('stats');
@@ -219,7 +219,7 @@ function stats(state, N) {
 async function bake(c) {
   const N = c.size;
   const t0 = performance.now();
-  let stateTex, matTex, timings = [], gpuMs = 0;
+  let stateTex, matTex, vegTex = null, timings = [], gpuMs = 0;
   if (c.erode) {
     const steps = (c.steps ?? DEFAULT_BAKE.steps).map((s) => Math.max(1, Math.round(s * c.stepScale)));
     // Biome mode: the global knobs stay at their defaults and each biome scales them.
@@ -255,7 +255,7 @@ async function bake(c) {
         ...(c.erosionX ?? {}),
       },
     }, (p) => log(`baking ${N}²  level ${p.level} (${p.size}²)  step ${p.step}/${p.steps}  total ${p.done}/${p.totalSteps}`));
-    stateTex = r.stateTex; timings = r.timings; gpuMs = r.gpuMs; matTex = r.matTex;
+    stateTex = r.stateTex; timings = r.timings; gpuMs = r.gpuMs; matTex = r.matTex; vegTex = r.vegTex;
     if (r.wind) {
       // Diagnostic (tests): the final wind field, (vx, vy, moisture, rain factor) on its coarse grid.
       const R = r.wind.width;
@@ -309,8 +309,9 @@ async function bake(c) {
   }
   const state = await baker.readback(stateTex, N, 4);
   const mat = await baker.readback(matTex, N, 4, 1);
+  if (vegTex) { mat.veg = await baker.readback(vegTex, N, 4, 1); vegTex.destroy(); }
   // Keep the bake on the GPU as the cache the realtime detail layers read.
-  setCache({ stateTex, matTex, size: N, cell: c.worldSize / N, state });
+  setCache({ stateTex, matTex, size: N, cell: c.worldSize / N, state, veg: mat.veg ?? null });
   const ms = performance.now() - t0;
   // Erosion delta vs the un-eroded base at the same resolution (diagnostic only).
   const tbl = baker.table(noiseParams(c), MATERIALS, biomesOf(c), PRESETS[c.preset]?.rockWeights);
@@ -373,6 +374,26 @@ async function initThree() {
   });
 }
 
+// Ground colour of texel i (0..1 rgb) from the material cache + vegetation cover:
+// bare material (loose sediment darkens with soil moisture), then ground cover (dry yellow-green
+// .. lush green by moisture) blended by cover, then trees by tree cover. Snow and paths stay flat.
+const VEG_DRY = [0.66, 0.62, 0.36], VEG_LUSH = [0.34, 0.53, 0.21], SOIL_DAMP = [0.46, 0.39, 0.27];
+function groundColor(mat, i) {
+  const id = mat[i * 4], v = mat.veg;
+  const pal = MATERIALS[id]?.color ?? [1, 0, 1];
+  if (!v || id === SNOW_MATERIAL || id === PATH_MATERIAL) return pal;
+  const cover = v[i * 4] / 255, trees = v[i * 4 + 1] / 255, wet = v[i * 4 + 2] / 255;
+  const bare = v[i * 4 + 3];
+  const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  let c = MATERIALS[bare]?.color ?? pal;
+  if (bare === 0) c = lerp(c, SOIL_DAMP, Math.min(1, wet * 1.3));
+  const grass = lerp(VEG_DRY, VEG_LUSH, Math.min(1, Math.max(0, wet * 1.6 - 0.25)));
+  c = lerp(c, grass, Math.min(1, cover * 1.15));
+  c = lerp(c, FOREST_COLOR, trees);
+  return c;
+}
+const FOREST_COLOR = MATERIALS.find((m) => m.name === 'forest floor').color;
+
 // Decimate an N² rgba state (+ material map) to at most DISPLAY_MAX² for display. Water takes the
 // max of the block so thin rivers survive decimation. Colours come from the material id.
 function displayData(state, mat, N) {
@@ -390,7 +411,7 @@ function displayData(state, mat, N) {
       for (let by = 0; by < f; by++) for (let bx = 0; bx < f; bx++) w = Math.max(w, state[((y * f + by) * N + x * f + bx) * 4 + 1]);
       out[o + 1] = w; out[o + 2] = state[i0 + 2]; out[o + 3] = state[i0 + 3];
     }
-    let c = mat ? pal[mat[i0]] ?? [255, 0, 255] : [120, 122, 105];
+    let c = mat ? (mat.veg ? groundColor(mat, i0 / 4).map((v) => v * 255) : pal[mat[i0]] ?? [255, 0, 255]) : [120, 122, 105];
     if (mat && mat.layered && cfg.showMask) {
       // Layer mask overlay: rock red, cliff yellow, path cyan.
       const t = (cc, k, w) => cc.map((v, n) => v + (k[n] - v) * w * 0.65);
@@ -608,6 +629,14 @@ async function updateDetail() {
         mt[i * 4] = wd[i * 4 + 1]; mt[i * 4 + 1] = pk % 256; mt[i * 4 + 2] = Math.floor(pk / 256) % 256; mt[i * 4 + 3] = Math.floor(pk / 65536);
       }
       mt.layered = true;
+      if (cache.veg) {
+        // Vegetation from the base cache at the same texel; the colour pass skips it on paths.
+        mt.veg = new Uint8Array(M * M * 4);
+        for (let y = 0; y < M; y++) for (let x = 0; x < M; x++) {
+          const i = (y * M + x) * 4, j = (Math.floor(y * f) * cache.size + Math.floor(x * f)) * 4;
+          for (let k = 0; k < 4; k++) mt.veg[i + k] = cache.veg[j + k];
+        }
+      }
       present(st, mt, M);
     } else if (window.__tf.lastState) {
       present(window.__tf.lastState, window.__tf.lastMat, cache.size);
@@ -891,7 +920,7 @@ async function boot() {
       tex.destroy();
       return d;
     },
-    setTile: (size, res) => { detail.tileSize = size; if (res) detail.res = res; return updateDetail(); }, palette: MATERIALS.map((m) => m.color), bakeMs: null, error: null, regenerate,
+    setTile: (size, res) => { detail.tileSize = size; if (res) detail.res = res; return updateDetail(); }, palette: MATERIALS.map((m) => m.color), groundColor, bakeMs: null, error: null, regenerate,
     adapter: {
       vendor: info.vendor ?? '?', architecture: info.architecture ?? '?', description: info.description ?? '?',
       maxTextureDimension2D: l.maxTextureDimension2D,

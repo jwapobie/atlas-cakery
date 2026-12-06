@@ -166,6 +166,7 @@ struct ErosionParams {
     wind_moist: f32, // 0 = rain ignores the wind's moisture, 1 = rain times the wind's rain factor
     wind_oro: f32, // orographic rain, x(1 + wind_oro x climb tan) on windward slopes
     wind_rain_base: f32, // moisture lost per coarse wind texel travelled on flat ground
+    veg_disturb: f32, // mean height change in metres per moisture sample at which vegetation cannot hold
 };
 
 @group(0) @binding(0) var<uniform> P: ErosionParams;
@@ -182,10 +183,11 @@ struct ErosionParams {
 //   row 2: (strata thickness m, cover, wind mult, hills)          cover scales erodibility
 //   row 3: cumulative rock pick weights for rocks 1..4
 //   row 4: cumulative rock pick weights for rocks 5..8
-//   row 5: (vegetation material id or 0, min soil depth m, max slope tan, treeline m)
-//   row 6: (min moisture index, max mean water depth m, massif, 0)
+//   row 5: (ground cover material id or 0, min soil depth m, max slope tan, treeline m)
+//   row 6: (min moisture index, max mean water depth m, massif, tree material id or 0)
 //          massif = height of a dome centred (jittered) in each cell, fraction of amplitude
-//   row 7: (plateau riser sharpness 0..1, cap fraction, tableland height (fraction of amplitude), 0)
+//   row 7: (plateau riser sharpness 0..1, cap fraction, tableland height (fraction of amplitude),
+//           tree cover threshold: ground cover above it turns into trees)
 //          cap = top fraction of each stratum that is caprock (the last rock); 0 = none
 //
 // Meta row (biome_base - 1): outer ring biome and interior plateau lift, see biome_cell.

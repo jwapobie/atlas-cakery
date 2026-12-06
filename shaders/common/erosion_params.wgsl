@@ -51,6 +51,7 @@ struct ErosionParams {
     wind_moist: f32, // 0 = rain ignores the wind's moisture, 1 = rain times the wind's rain factor
     wind_oro: f32, // orographic rain, x(1 + wind_oro x climb tan) on windward slopes
     wind_rain_base: f32, // moisture lost per coarse wind texel travelled on flat ground
+    veg_disturb: f32, // mean height change in metres per moisture sample at which vegetation cannot hold
 };
 
 @group(0) @binding(0) var<uniform> P: ErosionParams;

@@ -129,10 +129,24 @@ const ok = (cond, msg, extra = '') => {
     return c;
   });
   ok(vegInfo.grass > 0 && vegInfo.forest > 0, 'vegetation: grass and forest floor grow', JSON.stringify(vegInfo));
-  ok(vegInfo.forestOutside === 0, 'vegetation: forest floor only in forest cells');
+  // Vegetation rules blend across cell borders, so woodland may spill a little past the forest cells.
+  ok(vegInfo.forestOutside < 0.1 * vegInfo.forest, 'vegetation: forest floor (almost) only in forest cells, spilling over borders', (vegInfo.forestOutside / vegInfo.forest).toFixed(3));
   ok(vegInfo.mesaGrass / vegInfo.mesaTexels < 0.3, 'vegetation: mesa stays mostly bare (riparian only)', (vegInfo.mesaGrass / vegInfo.mesaTexels).toFixed(3));
+  // Continuous cover (veg texture: cover, trees, soil moisture, bare id): edges are ramps, not steps.
+  const coverStats = () => page.evaluate(() => {
+    const v = window.__tf.lastMat.veg; let any = 0, mid = 0, sum = 0, max = 0;
+    for (let i = 0; i < v.length; i += 4) { const c = v[i] / 255; sum += c; max = Math.max(max, c); if (c > 0.1) { any++; if (c < 0.9) mid++; } }
+    return { mean: +(sum / (v.length / 4)).toFixed(3), max, partial: +(mid / any).toFixed(3) };
+  });
+  const cov = await coverStats();
+  ok(cov.mean > 0.2 && cov.partial > 0.3, 'vegetation: continuous cover with soft transitions', JSON.stringify(cov));
+  const shaky = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0.3, erosionX: { veg_disturb: 0.002 } });
+  const covShaky = await coverStats();
+  ok(shaky.stateHash === bio.stateHash && covShaky.mean < cov.mean - 0.02, 'vegetation: unstable (disturbed) ground holds less cover, sim untouched', `${covShaky.mean} < ${cov.mean}`);
   const noVeg = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0.3, vegetation: false });
   ok(noVeg.stateHash === bio.stateHash && noVeg.matFrac[7] === 0 && noVeg.matFrac[8] === 0, 'vegetation: toggle off removes it and does not touch the sim');
+  const covOff = await coverStats();
+  ok(covOff.max === 0, 'vegetation: toggle off clears the cover too', JSON.stringify(covOff));
   await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', vegetation: true });
   // ---- momentum + 8-direction pipes: finite, deterministic, isotropic; classic path untouched
   const classic = { size: 512, seed: 1337, erode: true, preset: 'biomes', momentum: 0, micro: 0, hetero: 0 };
@@ -179,7 +193,7 @@ const ok = (cond, msg, extra = '') => {
   });
   const sn = await snowAt();
   ok(sn.snow > 0 && sn.mtnSnow / sn.snow > 0.8, 'snow: falls, mostly on mountain cells (the rest on high wet forest)', JSON.stringify(sn));
-  ok(sn.mesaSnow < 0.03 * sn.snow, 'snow: dry mesas stay (almost) bare — tableland tops on the lifted plateau can catch a little', String(sn.mesaSnow));
+  ok(sn.mesaSnow < 0.05 * sn.snow, 'snow: dry mesas stay (almost) bare — lifted tableland tops and borders with wetter cells (blended climate) catch a little', String(sn.mesaSnow));
   const snHigh = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', snowLine: 800 });
   const snHighC = await snowAt();
   ok(snHighC.snow < sn.snow, 'snow: a higher snowline means less snow', `${snHighC.snow} < ${sn.snow}`);

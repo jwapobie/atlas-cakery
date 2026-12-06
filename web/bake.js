@@ -42,6 +42,7 @@ export const DEFAULT_EROSION = {
 	momentum: 0, // 0 = classic pipes; 1 = flux carried along the flow (semi-Lagrangian momentum)
 	manning: 0,
 	hetero: 0, // ± erodibility variation from 20-200 m noise; breaks dead-straight channels // Manning n bed friction (s/m^(1/3)); also turns on friction-slope erosion with momentum
+	veg_disturb: 0.3, // m of mean height change per moisture sample (8 steps) at which loose ground is too unstable for vegetation
 	q_ref: 4, // m²/s: mean discharge that counts as fully wet (river); wetness ramps from q_ref/4. Sheet flow is ~0.2
 };
 
@@ -95,14 +96,18 @@ export const PRESETS = {
 //   strata  m per rock layer                    cover   x erodibility (vegetation holds soil)
 //   wind    x wind lift and abrasion            rockWeights  index-aligned with MATERIALS
 //   massif  dome per cell, fraction of amplitude, so every mountain cell has a peak
-// Vegetation (post-sim, derive_material): veg = material name or null; grows where loose soil >=
-// vegSoil m, slope <= vegSlope (tan), height <= treeline m, moisture >= vegMoist and mean water <=
-// vegWet m. Moisture = rain multiplier + 2 x wetness (0..1) near time-averaged river discharge.
+// Vegetation (post-sim, derive_material; continuous cover 0..1, see the shader header):
+//   veg       ground cover material name or null       trees     tree material name (or none)
+//   vegSoil   m of loose soil for full cover            treeCover cover above which trees take over
+//   vegSlope  tan where cover starts fading             treeline  m; cover fades over ~150 m below
+//   vegMoist  moisture index for full-ish cover (ramp 0.5x..1.4x)
+//   vegWet    m of mean standing water that drowns cover
+// Moisture = rain mult (incl. wind) x soil holding + 2 x river wetness + 0.8 x sheet flow - drainage.
 export const BIOMES = {
 	mountains: {
 		color: [0.86, 0.88, 0.95], relief: 1.6, ridge: 0.9, plateau: 0, plateauStep: 44, base: 0.08, hills: 0.05,
 		rain: 1.3, soil: 0.4, warp: 1.6, strata: 60, cover: 1.0, wind: 0.2, rockWeights: [0, 0.2, 0.1, 0.3, 0.4],
-		veg: 'grass', vegSoil: 0.15, vegSlope: 0.7, treeline: 650, vegMoist: 0.9, vegWet: 0.25, massif: 0.8,
+		veg: 'grass', vegSoil: 0.15, vegSlope: 0.7, treeline: 780, vegMoist: 0.9, vegWet: 0.25, massif: 0.8,
 	},
 	mesa: {
 		color: [0.85, 0.45, 0.25], relief: 0.35, ridge: 0.15, plateau: 0.9, plateauStep: 48, plateauSharp: 0.96, base: 0.05, table: 0.3, hills: 0.05,
@@ -113,7 +118,7 @@ export const BIOMES = {
 	forest: {
 		color: [0.25, 0.55, 0.25], relief: 0.3, ridge: 0.3, plateau: 0, plateauStep: 44, base: 0.03, hills: 0.35,
 		rain: 1.2, soil: 2.0, warp: 1.0, strata: 40, cover: 0.35, wind: 0.05, rockWeights: [0, 0.5, 0.1, 0.4, 0],
-		veg: 'forest floor', vegSoil: 0.3, vegSlope: 0.9, treeline: 1e4, vegMoist: 0.6, vegWet: 0.25,
+		veg: 'grass', trees: 'forest floor', treeCover: 0.45, vegSoil: 0.3, vegSlope: 0.9, treeline: 1e4, vegMoist: 0.6, vegWet: 0.25,
 	},
 	// Outer ring (DEFAULT_BIOMES.outer): every cell whose seed lies outside the inscribed circle.
 	// Low, gently rolling grassland around the raised interior; not meant to be interesting.
@@ -164,8 +169,10 @@ export function materialTable(materials, biomes, vegetation = true, meta = null)
 		const vegId = vegetation && b.veg ? materials.findIndex((m) => m.name === b.veg) : 0;
 		if (vegId < 0) throw new Error(`no vegetation material ${b.veg}`);
 		data.set([vegId, b.vegSoil ?? 0, b.vegSlope ?? 0, b.treeline ?? 0], o + 20);
-		data.set([b.vegMoist ?? 0, b.vegWet ?? 0, b.massif ?? 0, 0], o + 24);
-		data.set([b.plateauSharp ?? 0.8, b.cap ?? 0, b.table ?? 0, 0], o + 28);
+		const treeId = vegetation && b.trees ? materials.findIndex((m) => m.name === b.trees) : 0;
+		if (treeId < 0) throw new Error(`no tree material ${b.trees}`);
+		data.set([b.vegMoist ?? 0, b.vegWet ?? 0, b.massif ?? 0, treeId], o + 24);
+		data.set([b.plateauSharp ?? 0.8, b.cap ?? 0, b.table ?? 0, b.treeCover ?? 0], o + 28);
 		// Cumulative rock pick weights; pinned to 1 from the last weighted rock on, so round-off
 		// never falls through to a zero-weight rock (e.g. caprock, the last one).
 		let total = 0, last = 1;
@@ -262,7 +269,7 @@ export class Baker {
 			else if (b.kind === 'texture') e.texture = { sampleType: b.sampleType, viewDimension: b.dimension };
 			else if (b.kind === 'storage_buffer') e.buffer = { type: b.access === 'read' ? 'read-only-storage' : 'storage' };
 			else if (b.kind === 'storage_texture')
-				e.storageTexture = { access: b.access === 'write' ? 'write-only' : b.access, format: b.format, viewDimension: b.dimension };
+				e.storageTexture = { access: { write: 'write-only', read: 'read-only', read_write: 'read-write' }[b.access], format: b.format, viewDimension: b.dimension };
 			else throw new Error(`${name}: binding kind ${b.kind}`);
 			return e;
 		});
@@ -416,6 +423,7 @@ export class Baker {
 		let fluxKeep = null;
 		let windKeep = null;
 		let moist = null; // finest level: [a, b] rg32float sums of (water, discharge)
+		let lastH = null, dist = null; // finest level: r32float height at the last sample, summed |dh|
 
 		const timings = [];
 		let prev = null; // { base, state, size }
@@ -480,7 +488,11 @@ export class Baker {
 			const creep = Math.min(0.24, E.creep_kappa * dt / (cell * cell));
 			const last = li === levels.length - 1;
 			const moistSamples = last && B.moistEvery > 0 ? Math.floor(steps[li] / B.moistEvery) : 0;
-			if (moistSamples) moist = [this.tex('moist a', n, 'rg32float'), this.tex('moist b', n, 'rg32float')];
+			if (moistSamples) {
+				moist = [this.tex('moist a', n, 'rg32float'), this.tex('moist b', n, 'rg32float')];
+				lastH = this.tex('last h', n, 'r32float');
+				dist = this.tex('disturbance', n, 'r32float');
+			}
 			let mc = 0; // current moist parity
 			const ep = this.params('erode_flux', {
 				size: n, seed: noise.seed, flags: mats.anyCap ? 1 : 0 /* FLAG_CAP_BIOMES */, rock_count: mats.rockCount, cell, dt, ...E, creep, ...mats.bp,
@@ -536,7 +548,7 @@ export class Baker {
 					}
 					if (moistSamples && (s + c + 1) % B.moistEvery === 0) {
 						// State S[a], flux F[b] are the current ones after this step.
-						this.dispatch(pass, 'moist_accum', this.bind('moist_accum', [ep, S[a], F[b], FD[b], moist[mc], moist[1 - mc]]), n);
+						this.dispatch(pass, 'moist_accum', this.bind('moist_accum', [ep, S[a], F[b], FD[b], moist[mc], moist[1 - mc], lastH, dist]), n);
 						mc = 1 - mc;
 					}
 				}
@@ -561,10 +573,11 @@ export class Baker {
 
 		// Material cache from the final state.
 		const matTex = this.device.createTexture({ label: 'material', size: [N, N], format: 'rgba8unorm', usage: usageTex() });
+		const vegTex = this.device.createTexture({ label: 'vegetation', size: [N, N], format: 'rgba8unorm', usage: usageTex() });
 		{
 			const enc = d.createCommandEncoder();
 			const pass = enc.beginComputePass();
-			this.dispatch(pass, 'derive_material', this.bind('derive_material', [lastParams, prev.state, ground, matsBuf, moist ?? dummyRG, matTex, W[0]]), N);
+			this.dispatch(pass, 'derive_material', this.bind('derive_material', [lastParams, prev.state, ground, matsBuf, moist ?? dummyRG, matTex, W[0], dist ?? dummyR, vegTex]), N);
 			pass.end();
 			d.queue.submit([enc.finish()]);
 		}
@@ -579,9 +592,11 @@ export class Baker {
 		dummyR.destroy();
 		dummyRG.destroy();
 		prev.base.destroy();
+		if (lastH) lastH.destroy();
+		if (dist) dist.destroy();
 		const moistTex = moist;
 		if (moistTex && !cfg.keepMoist) moistTex.destroy();
-		return { stateTex: prev.state, matTex, moistTex: cfg.keepMoist ? moistTex : null, flux: fluxKeep, wind: windKeep, size: N, timings, gpuMs: performance.now() - t0 };
+		return { stateTex: prev.state, matTex, vegTex, moistTex: cfg.keepMoist ? moistTex : null, flux: fluxKeep, wind: windKeep, size: N, timings, gpuMs: performance.now() - t0 };
 	}
 
 	// World layer mask (rgba16float): (rock w, cliff w, path w, path target delta). One per cache.
