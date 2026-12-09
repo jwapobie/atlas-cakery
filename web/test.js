@@ -119,12 +119,15 @@ const ok = (cond, msg, extra = '') => {
   // ---- vegetation (post-sim): grass/forest floor only where the biome allows it, toggle removes it
   await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0.3 });
   const vegInfo = await page.evaluate(() => {
+    // Project materials: ground cover types are named per biome, trees are 'broadleaf forest'.
+    const names = window.__tf.materials, M = (n) => names.indexOf(n);
+    const ground = new Set(['alpine meadow', 'desert grass', 'woodland grass', 'prairie', 'lowland grass'].map(M)), tree = M('broadleaf forest');
     const m = window.__tf.lastMat; const c = { grass: 0, forest: 0, forestOutside: 0, mesaGrass: 0, mesaTexels: 0 };
     for (let i = 0; i < m.length; i += 4) {
-      if (m[i] === 7) c.grass++; // grass
-      if (m[i] === 8) { c.forest++; // forest floor
+      if (ground.has(m[i])) c.grass++;
+      if (m[i] === tree) { c.forest++;
       if (m[i + 3] !== 2) c.forestOutside++; }
-      if (m[i + 3] === 1) { c.mesaTexels++; if (m[i] === 7) c.mesaGrass++; }
+      if (m[i + 3] === 1) { c.mesaTexels++; if (ground.has(m[i])) c.mesaGrass++; }
     }
     return c;
   });
@@ -144,10 +147,82 @@ const ok = (cond, msg, extra = '') => {
   const covShaky = await coverStats();
   ok(shaky.stateHash === bio.stateHash && covShaky.mean < cov.mean - 0.02, 'vegetation: unstable (disturbed) ground holds less cover, sim untouched', `${covShaky.mean} < ${cov.mean}`);
   const noVeg = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', biomeGrid: 12, biomeEdge: 0.3, vegetation: false });
-  ok(noVeg.stateHash === bio.stateHash && noVeg.matFrac[7] === 0 && noVeg.matFrac[8] === 0, 'vegetation: toggle off removes it and does not touch the sim');
+  ok(noVeg.stateHash === bio.stateHash && noVeg.matFrac.slice(7, 13).every((f) => f === 0), 'vegetation: toggle off removes it and does not touch the sim');
   const covOff = await coverStats();
   ok(covOff.max === 0, 'vegetation: toggle off clears the cover too', JSON.stringify(covOff));
   await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', vegetation: true });
+  // ---- project authoring: folder round-trip, edits drive the bake, one-biome preview, custom rocks
+  const proj = await page.evaluate(async () => {
+    const P = window.__tf.project();
+    const root = await navigator.storage.getDirectory();
+    try { await root.removeEntry('tf-test-project', { recursive: true }); } catch { /* first run */ }
+    const dir = await root.getDirectoryHandle('tf-test-project', { create: true });
+    await P.folder.attach(dir);
+    await P.adoptFolder(true); // empty folder -> the presets
+    const files = {};
+    for (const k of ['biomes', 'rocks', 'vegetation']) { files[k] = []; for await (const [n] of (await dir.getDirectoryHandle(k)).entries()) files[k].push(n); }
+    const before = JSON.stringify(P.project);
+    await P.loadFolder();
+    const roundTrip = JSON.stringify(P.project) === before;
+    let layoutFile = null;
+    try { layoutFile = JSON.parse(await (await (await dir.getFileHandle('project.json')).getFile()).text()); } catch { /* missing */ }
+    return { files, roundTrip, layoutBiomes: layoutFile?.biomes };
+  });
+  ok(proj.files.biomes.length === 5 && proj.files.rocks.length === 6 && proj.files.vegetation.length === 6 && proj.roundTrip && proj.layoutBiomes?.length === 5,
+    'project: an empty folder starts from the presets, one file per definition, reloads identically', JSON.stringify({ ...proj.files, roundTrip: proj.roundTrip }));
+  const projBio = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes' });
+  ok(projBio.stateHash === bio.stateHash, 'project: the preset project bakes exactly like the built-in biome cells', projBio.stateHash);
+  // Edit a biome through the panel: saved to its file, changes the bake.
+  const edited = await page.evaluate(async () => {
+    const P = window.__tf.project();
+    P.set('biome', 'mountains', 'rain', 0.4);
+    await P.flush();
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('tf-test-project');
+    const f = JSON.parse(await (await (await (await dir.getDirectoryHandle('biomes')).getFileHandle('mountains.biome.json')).getFile()).text());
+    return f.rain;
+  });
+  const projDry = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes' });
+  ok(edited === 0.4 && projDry.stateHash !== bio.stateHash, 'project: an edit is saved to its file and changes the bake', String(edited));
+  // One biome over the whole map.
+  await bake({ size: 512, seed: 1337, erode: true, preset: 'biome', previewBiome: 'mesa' });
+  const solo = await page.evaluate(() => {
+    const m = window.__tf.lastMat, names = window.__tf.biomeNames; let other = 0;
+    for (let i = 3; i < m.length; i += 4) if (names[m[i]] !== 'mesa') other++;
+    return { other, names, bad: window.__tf.stats.bad };
+  });
+  ok(solo.other === 0 && solo.bad === 0, 'project: one-biome preview covers the map with that biome', JSON.stringify(solo));
+  // A new rock type, used by a new biome made from a preset; rename and delete keep references straight.
+  const custom = await page.evaluate(async () => {
+    const P = window.__tf.project();
+    P.add('rock', 'granite', 'basalt');
+    P.set('rock', 'basalt', 'color', [0.1, 0.1, 0.12]);
+    P.add('biome', 'plains', 'volcanic');
+    P.set('biome', 'volcanic', 'rocks', { basalt: 1 });
+    await P.rename('rock', 'black basalt');
+    const refOk = P.project.biome.volcanic.rocks['black basalt'] === 1 && !('basalt' in P.project.biome.volcanic.rocks);
+    P.sel.biome = 'volcanic';
+    await P.rename('biome', 'lava fields');
+    const layoutOk = P.project.layout.biomes.includes('lava fields') && !P.project.layout.biomes.includes('volcanic');
+    await P.flush();
+    return { refOk, layoutOk };
+  });
+  await bake({ size: 512, seed: 1337, erode: true, preset: 'biome', previewBiome: 'lava fields' });
+  const lava = await page.evaluate(async () => {
+    const id = window.__tf.materials.indexOf('black basalt'), m = window.__tf.lastMat; let n = 0, rock = 0;
+    for (let i = 0; i < m.length; i += 4) { const v = m.veg[i + 3]; if (v === id) n++; if (v > 0) rock++; }
+    const P = window.__tf.project();
+    P.sel.biome = 'lava fields';
+    await P.remove('biome', false);
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('tf-test-project');
+    let trashed = 0; for await (const [nm] of (await (await dir.getDirectoryHandle('.trash')).getDirectoryHandle('biomes')).entries()) if (nm.startsWith('lava fields')) trashed++;
+    let stillThere = true; try { await (await dir.getDirectoryHandle('biomes')).getFileHandle('lava fields.biome.json'); } catch { stillThere = false; }
+    return { id, n, rock, trashed, stillThere, inLayout: P.project.layout.biomes.includes('lava fields') };
+  });
+  ok(custom.refOk && custom.layoutOk, 'project: renames update the biomes and the layout that refer to them', JSON.stringify(custom));
+  ok(lava.id > 0 && lava.n > 0.9 * lava.rock, 'project: a custom rock type shows up where its biome uses it', JSON.stringify(lava));
+  ok(lava.trashed === 1 && !lava.stillThere && !lava.inLayout, 'project: delete moves the file to .trash and drops it from the layout', JSON.stringify(lava));
+  await page.evaluate(async () => { const P = window.__tf.project(); await P.closeFolder(); P.project = (await import('./project.js')).defaultProject(); P.render(); });
+
   // ---- momentum + 8-direction pipes: finite, deterministic, isotropic; classic path untouched
   const classic = { size: 512, seed: 1337, erode: true, preset: 'biomes', momentum: 0, micro: 0, hetero: 0 };
   const clA = await bake(classic);
@@ -188,7 +263,8 @@ const ok = (cond, msg, extra = '') => {
   // ---- snow (post-sim): on high mountain ground, toggle and snowline behave, sim untouched
   const snowAt = () => page.evaluate(() => {
     const m = window.__tf.lastMat; const c = { snow: 0, mtnSnow: 0, mesaSnow: 0 };
-    for (let i = 0; i < m.length; i += 4) if (m[i] === 9) { c.snow++; if (m[i + 3] === 0) c.mtnSnow++; if (m[i + 3] === 1) c.mesaSnow++; }
+    const snowId = window.__tf.materials.indexOf('snow');
+    for (let i = 0; i < m.length; i += 4) if (m[i] === snowId) { c.snow++; if (m[i + 3] === 0) c.mtnSnow++; if (m[i + 3] === 1) c.mesaSnow++; }
     return c;
   });
   const sn = await snowAt();
@@ -198,7 +274,7 @@ const ok = (cond, msg, extra = '') => {
   const snHighC = await snowAt();
   ok(snHighC.snow < sn.snow, 'snow: a higher snowline means less snow', `${snHighC.snow} < ${sn.snow}`);
   const noSnow = await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', snowLine: 600, snow: false });
-  ok(noSnow.matFrac[9] === 0 && noSnow.stateHash === snHigh.stateHash, 'snow: toggle off removes it and does not touch the sim');
+  ok(noSnow.matFrac[13] === 0 && noSnow.stateHash === snHigh.stateHash, 'snow: toggle off removes it and does not touch the sim');
   await bake({ size: 512, seed: 1337, erode: true, preset: 'biomes', snow: true });
   await bake({ size: 256, seed: 1337, erode: false, preset: 'alpine' }); // later checks use the classic preset path
 

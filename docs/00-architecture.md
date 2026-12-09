@@ -135,6 +135,8 @@ Lessons from tuning (each one was a visible artifact):
 
 ## Biomes — as built in CP5.7
 
+(Since CP5.15 biomes, rocks and vegetation come from a project folder: see docs/authoring.md.)
+
 - The material buffer is also the biome table: material rows (erodibility, talus, abrasion, 0), then
   5 rows per biome from `biome_base`: (relief, ridge, plateau, base) · (plateau step, rain×, soil×,
   warp×) · (strata m, cover, wind×, hills) · cumulative rock weights 1–4 · 5–8.

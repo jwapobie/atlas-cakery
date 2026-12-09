@@ -448,3 +448,22 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
   same session). Tests: forest may spill < 10% over borders (3.2%), mesa snow < 5% (blended climate: 4.4%), new
   continuous-cover / disturbance / toggle-clears-cover checks. All pass incl. --big.
 - Gotcha: `patch` is a reserved word in WGSL too.
+
+## 2026-12-09 — CP5.15: project folders for biome / rock / vegetation authoring (verified)
+- jwap: authoring like EffectOven: open a local folder as a project; define biomes (base noise, sediment layers, base
+  moisture), rock types, vegetation types; existing ones as presets; preview a biome alone or in the cell view.
+- New `web/project.js` (FIELDS schema, presets from BIOMES/MATERIALS, clean, rename refs, compile → materials +
+  biome list), `web/projectfs.js` (File System Access folder, IndexedDB handle, .trash), `web/projectpanel.js`
+  (right panel: Layout / Biomes / Rocks / Vegetation tabs, inspector, + New from preset, duplicate, rename, delete,
+  Preview alone / Preview in cells). Design + decisions: docs/authoring.md.
+- Shaders unchanged. Vegetation rules now live on vegetation types (5 ground types named after the old biomes' rules +
+  'broadleaf forest' trees); materials are compiled per project, so the page uses the bake's material list
+  (`__tf.materials`, palette, groundColor per-biome veg colours, path id via `cache.pathMaterial`).
+- Left panel: biome cells / seam / plateau lift sliders moved into the project layout; preset select gains
+  "one biome (project)" with a biome picker. Regenerate overrides biomeGrid/biomeEdge/plateauLift still apply per call.
+- Rock order changes strata picks, so project.json stores the definition order (first test run caught it: files
+  loaded alphabetically baked differently).
+- Default project bakes bit-identically to before (stateHash 8562e634). Tests: folder round-trip in OPFS, edit saved
+  + changes bake, one-biome preview, custom rock used by a new biome, rename updates refs/layout, delete → .trash.
+  Material-id tests now look ids up by name (snow 9 → 13). All pass.
+- publish.sh copies the three new modules.

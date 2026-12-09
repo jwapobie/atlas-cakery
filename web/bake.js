@@ -647,7 +647,7 @@ export class Baker {
 		const L = { ...DEFAULT_LAYERS, ...layers };
 		const out = this.tex('detail tile', tile.res, 'rgba32float');
 		const pb = this.params('detail_tile', {
-			res: tile.res, base_size: cache.size, mask_size: mask.size, seed, path_material: PATH_MATERIAL,
+			res: tile.res, base_size: cache.size, mask_size: mask.size, seed, path_material: cache.pathMaterial ?? PATH_MATERIAL,
 			reserved0: 0, reserved1: 0, reserved2: 0,
 			tile_x: tile.x, tile_z: tile.z, tile_size: tile.size, base_cell: cache.cell, mask_cell: mask.cell,
 			rock_amp: L.rockAmp, rock_freq: L.rockFreq, cliff_step: L.cliffStep, cliff_sharp: L.cliffSharp,

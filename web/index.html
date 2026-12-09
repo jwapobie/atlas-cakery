@@ -28,6 +28,7 @@
   #stats { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.08); color: #8b9aad; white-space: pre-wrap; }
   #err { position: fixed; inset: 0; display: none; place-items: center; color: #ff9d9d; font: 14px/1.6 ui-monospace, monospace; text-align: center; padding: 40px; }
 </style>
+<style id="projcss"></style>
 </head>
 <body>
 <canvas id="c"></canvas>
@@ -53,10 +54,8 @@
   <div class="row"><label>continent</label><input id="cont" type="range" min="0" max="1" step="0.05" value="0.6"><span class="val" id="contv">0.6</span></div>
   <div class="row"><label>plateau</label><input id="plat" type="range" min="0" max="1" step="0.05" value="0"><span class="val" id="platv">0</span></div>
   <div class="row"><label>preset</label>
-    <select id="preset"><option value="alpine" selected>alpine</option><option value="mesa">mesa</option><option value="biomes">biome cells</option></select></div>
-  <div class="row"><label>biome cells</label><input id="bgrid" type="range" min="2" max="24" step="1" value="12"><span class="val" id="bgridv">12</span></div>
-  <div class="row"><label>biome seam</label><input id="bedge" type="range" min="0" max="1" step="0.05" value="0.3"><span class="val" id="bedgev">0.3</span></div>
-  <div class="row"><label>plateau lift</label><input id="plift" type="range" min="0" max="0.5" step="0.025" value="0.2"><span class="val" id="pliftv">0.2</span></div>
+    <select id="preset"><option value="alpine" selected>alpine</option><option value="mesa">mesa</option><option value="biomes">biome cells (project)</option><option value="biome">one biome (project)</option></select></div>
+  <div class="row" id="pbrow" style="display:none"><label>biome</label><select id="pbiome"></select></div>
   <div class="row"><label>show biomes</label><input id="bshow" type="checkbox"><span class="val"></span></div>
   <div class="row"><label>wind turbulence</label><input id="wturb" type="range" min="0" max="1" step="0.05" value="0.35"><span class="val" id="wturbv">0.35</span></div>
   <div class="row"><label>wind moisture</label><input id="wmoist" type="range" min="0" max="1" step="0.05" value="1"><span class="val" id="wmoistv">1</span></div>
@@ -92,6 +91,7 @@
   <div id="dstats" style="margin-top:8px;color:#8b9aad;white-space:pre-wrap">click the terrain to place a volume</div>
   <div id="stats">booting…</div>
 </div>
+<div id="proj"></div>
 <div id="err"></div>
 
 <script type="importmap">
@@ -108,7 +108,9 @@
 import * as THREE from 'three/webgpu';
 import { Fn, uv, positionLocal, vec3, vec4, ivec2, vec2, float, texture, uniform, normalize, clamp, round, mix, smoothstep, select, step } from 'three/tsl';
 import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/controls/OrbitControls.js';
-import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION, MATERIALS, PRESETS, LAYERS, DEFAULT_LAYERS, BIOMES, DEFAULT_BIOMES, PATH_MATERIAL, SNOW_MATERIAL } from './bake.js';
+import { Baker, hashFloat32, DEFAULT_BAKE, DEFAULT_EROSION, MATERIALS, PRESETS, LAYERS, DEFAULT_LAYERS } from './bake.js';
+import { compile } from './project.js';
+import { ProjectPanel, PANEL_CSS } from './projectpanel.js';
 
 const $ = (id) => document.getElementById(id);
 const statsEl = $('stats');
@@ -139,8 +141,9 @@ const cfg = {
   thermal: DEFAULT_EROSION.thermal_rate,
   fillDepth: DEFAULT_BAKE.fillDepth,
   preset: 'alpine',
-  biomeGrid: DEFAULT_BIOMES.grid, // cells per side in 'biomes' mode
-  biomeEdge: DEFAULT_BIOMES.edge, // height seam width, fraction of a cell (materials stay hard)
+  biomeGrid: null,      // per-bake overrides of the project layout (tests); null = the layout's
+  biomeEdge: null,
+  previewBiome: null,   // 'biome' preset: which project biome covers the map
   showBiomes: false,
   snow: true,
   momentum: 1,          // 0 = classic pipes, 1 = full momentum advection
@@ -158,7 +161,7 @@ const cfg = {
   plateauSharp: 0.8,
   windTurb: 0.35,       // wind field turbulence
   windMoist: 1,         // how much the wind's moisture shapes rain
-  plateauLift: 0.2,     // biome cells: interior height over the outer lowlands, x amplitude
+  plateauLift: null,    // layout override, interior height over the outer ring, x amplitude
   windMul: 1,
   showWater: true,
 };
@@ -193,12 +196,24 @@ function noiseParams(c) {
   };
 }
 
-// Biome layout for the bake, or null for the classic single-preset bake.
-function biomesOf(c) {
-  if (c.preset !== 'biomes') return null;
-  const list = DEFAULT_BIOMES.list.map((n) => BIOMES[n]);
-  return { grid: c.biomeGrid, edge: c.biomeEdge, list, outer: BIOMES[DEFAULT_BIOMES.outer], radius: DEFAULT_BIOMES.radius, lift: c.plateauLift ?? DEFAULT_BIOMES.lift };
+// What a bake uses: the material list, the biome layout (null for the classic single-preset bake),
+// and per-biome render colours. Biome modes compile the open project.
+let panel = null;
+const CLASSIC = { materials: MATERIALS, biomes: null, biomeVeg: null, biomeColors: null, names: null };
+function setupOf(c) {
+  if (c.preset !== 'biomes' && c.preset !== 'biome') return CLASSIC;
+  const project = panel.project;
+  const only = c.preset === 'biome' ? (c.previewBiome && project.biome[c.previewBiome] ? c.previewBiome : Object.keys(project.biome)[0]) : null;
+  const out = compile(project, { only });
+  if (c.biomeGrid) out.biomes.grid = c.biomeGrid;
+  if (c.biomeEdge !== null && c.biomeEdge !== undefined) out.biomes.edge = c.biomeEdge;
+  if (c.plateauLift !== null && c.plateauLift !== undefined) out.biomes.lift = c.plateauLift;
+  return out;
 }
+const biomesOf = (c) => setupOf(c).biomes;
+// The setup of the bake on screen (colours, names); set when a bake starts.
+let active = CLASSIC;
+const matId = (name) => active.materials.findIndex((m) => m.name === name);
 let biomeMap = null; // { ids: Uint8Array N², N } from the material cache alpha
 
 function stats(state, N) {
@@ -218,6 +233,10 @@ function stats(state, N) {
 
 async function bake(c) {
   const N = c.size;
+  active = setupOf(c);
+  window.__tf.materials = active.materials.map((m) => m.name);
+  window.__tf.palette = active.materials.map((m) => m.color);
+  window.__tf.biomeNames = active.names;
   const t0 = performance.now();
   let stateTex, matTex, vegTex = null, timings = [], gpuMs = 0;
   if (c.erode) {
@@ -229,7 +248,7 @@ async function bake(c) {
       size: N,
       worldSize: c.worldSize,
       noise: noiseParams(c),
-      materials: MATERIALS,
+      materials: active.materials,
       rockWeights: pre.rockWeights,
       veg: pre.veg,
       vegetation: c.vegetation,
@@ -237,7 +256,7 @@ async function bake(c) {
       keepMoist: !!c.keepMoist,
       keepFlux: !!c.keepFlux,
       keepWind: !!c.keepWind,
-      biomes: biomesOf(c),
+      biomes: active.biomes,
       bake: { steps, levels: c.levels ?? DEFAULT_BAKE.levels, fillDepth: c.fillDepth, ...pre.bake, ...(c.bakeX ?? {}) },
       erosion: {
         ...pe,
@@ -294,7 +313,7 @@ async function bake(c) {
     }
   } else {
     // Noise only: wrap the base height as a state-shaped array.
-    const tbl = baker.table(noiseParams(c), MATERIALS, biomesOf(c));
+    const tbl = baker.table(noiseParams(c), active.materials, active.biomes);
     const base = baker.baseHeight(N, noiseParams(c), tbl);
     await device.queue.onSubmittedWorkDone();
     tbl.buf.destroy();
@@ -311,10 +330,10 @@ async function bake(c) {
   const mat = await baker.readback(matTex, N, 4, 1);
   if (vegTex) { mat.veg = await baker.readback(vegTex, N, 4, 1); vegTex.destroy(); }
   // Keep the bake on the GPU as the cache the realtime detail layers read.
-  setCache({ stateTex, matTex, size: N, cell: c.worldSize / N, state, veg: mat.veg ?? null });
+  setCache({ stateTex, matTex, size: N, cell: c.worldSize / N, state, veg: mat.veg ?? null, pathMaterial: matId('gravel path') });
   const ms = performance.now() - t0;
   // Erosion delta vs the un-eroded base at the same resolution (diagnostic only).
-  const tbl = baker.table(noiseParams(c), MATERIALS, biomesOf(c), PRESETS[c.preset]?.rockWeights);
+  const tbl = baker.table(noiseParams(c), active.materials, active.biomes, PRESETS[c.preset]?.rockWeights);
   const base = baker.baseHeight(N, noiseParams(c), tbl);
   const hb = await baker.readback(base, N, 1);
   base.destroy();
@@ -328,7 +347,7 @@ async function bake(c) {
     if (d > fill) fill = d;
     abs += Math.abs(d);
   }
-  const matFrac = new Array(MATERIALS.length).fill(0);
+  const matFrac = new Array(active.materials.length).fill(0);
   for (let i = 0; i < N * N; i++) matFrac[mat[i * 4]] = (matFrac[mat[i * 4]] ?? 0) + 1 / (N * N);
   return { state, mat, timings, gpuMs, ms, delta: { carve, fill, meanAbs: abs / (N * N) }, matFrac };
 }
@@ -378,21 +397,23 @@ async function initThree() {
 // bare material (loose sediment darkens with soil moisture), then ground cover (dry yellow-green
 // .. lush green by moisture) blended by cover, then trees by tree cover. Snow and paths stay flat.
 const VEG_DRY = [0.66, 0.62, 0.36], VEG_LUSH = [0.34, 0.53, 0.21], SOIL_DAMP = [0.46, 0.39, 0.27];
+const FOREST_COLOR = MATERIALS.find((m) => m.name === 'forest floor').color;
+const DEFAULT_VEG = { dry: VEG_DRY, lush: VEG_LUSH, tree: FOREST_COLOR };
 function groundColor(mat, i) {
-  const id = mat[i * 4], v = mat.veg;
-  const pal = MATERIALS[id]?.color ?? [1, 0, 1];
-  if (!v || id === SNOW_MATERIAL || id === PATH_MATERIAL) return pal;
+  const M = active.materials, id = mat[i * 4], v = mat.veg;
+  const pal = M[id]?.color ?? [1, 0, 1];
+  if (!v || M[id]?.name === 'snow' || M[id]?.name === 'gravel path') return pal;
   const cover = v[i * 4] / 255, trees = v[i * 4 + 1] / 255, wet = v[i * 4 + 2] / 255;
   const bare = v[i * 4 + 3];
+  const vc = active.biomeVeg?.[mat[i * 4 + 3]] ?? DEFAULT_VEG;
   const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-  let c = MATERIALS[bare]?.color ?? pal;
+  let c = M[bare]?.color ?? pal;
   if (bare === 0) c = lerp(c, SOIL_DAMP, Math.min(1, wet * 1.3));
-  const grass = lerp(VEG_DRY, VEG_LUSH, Math.min(1, Math.max(0, wet * 1.6 - 0.25)));
+  const grass = lerp(vc.dry, vc.lush, Math.min(1, Math.max(0, wet * 1.6 - 0.25)));
   c = lerp(c, grass, Math.min(1, cover * 1.15));
-  c = lerp(c, FOREST_COLOR, trees);
+  c = lerp(c, vc.tree, trees);
   return c;
 }
-const FOREST_COLOR = MATERIALS.find((m) => m.name === 'forest floor').color;
 
 // Decimate an N² rgba state (+ material map) to at most DISPLAY_MAX² for display. Water takes the
 // max of the block so thin rivers survive decimation. Colours come from the material id.
@@ -401,7 +422,7 @@ function displayData(state, mat, N) {
   const M = Math.floor(N / f);
   const out = f === 1 ? state : new Float32Array(M * M * 4);
   const col = new Uint8Array(M * M * 4);
-  const pal = MATERIALS.map((m) => m.color.map((c) => Math.round(c * 255)));
+  const pal = active.materials.map((m) => m.color.map((c) => Math.round(c * 255)));
   for (let y = 0; y < M; y++) for (let x = 0; x < M; x++) {
     const o = (y * M + x) * 4;
     const i0 = ((y * f) * N + x * f) * 4;
@@ -421,7 +442,7 @@ function displayData(state, mat, N) {
     }
     if (biomeMap && cfg.showBiomes) {
       const bn = biomeMap.N, bx = Math.floor(((x * f + 0.5) / N) * bn), by = Math.floor(((y * f + 0.5) / N) * bn);
-      const bc = BIOMES[DEFAULT_BIOMES.list[biomeMap.ids[by * bn + bx]]]?.color ?? [1, 0, 1];
+      const bc = active.biomeColors?.[biomeMap.ids[by * bn + bx]] ?? [1, 0, 1];
       c = c.map((v, n) => v + (bc[n] * 255 - v) * 0.55);
     }
     col[o] = c[0]; col[o + 1] = c[1]; col[o + 2] = c[2]; col[o + 3] = 255;
@@ -659,7 +680,7 @@ async function updateDetail() {
     let bad = 0, pathTexels = 0;
     for (let i = 0; i < tile.res * tile.res; i++) {
       if (!Number.isFinite(data[i * 4])) bad++;
-      if (data[i * 4 + 1] === PATH_MATERIAL) pathTexels++;
+      if (data[i * 4 + 1] === cache.pathMaterial) pathTexels++;
     }
     detail.stats = { gpuMs, worldMs, ms: performance.now() - t0, tile, volumes: volumes.length, bad, pathTexels, hash: hashFloat32(data) };
     window.__tf.detail = detail.stats;
@@ -674,7 +695,7 @@ function buildDetailMesh(data, tile) {
   const geometry = new THREE.PlaneGeometry(tile.size, tile.size, seg, seg);
   geometry.rotateX(-Math.PI / 2);
   const col = new Uint8Array(R * R * 4);
-  const pal = MATERIALS.map((m) => m.color.map((c) => Math.round(c * 255)));
+  const pal = active.materials.map((m) => m.color.map((c) => Math.round(c * 255)));
   for (let i = 0; i < R * R; i++) {
     const c = pal[data[i * 4 + 1]] ?? [255, 0, 255];
     col[i * 4] = c[0]; col[i * 4 + 1] = c[1]; col[i * 4 + 2] = c[2]; col[i * 4 + 3] = 255;
@@ -746,7 +767,8 @@ function readUI() {
   cfg.thermal = Number($('therm').value);
   cfg.fillDepth = Number($('filld').value);
   cfg.preset = $('preset').value;
-  cfg.biomeGrid = Number($('bgrid').value);
+  cfg.biomeGrid = null;
+  cfg.previewBiome = $('pbiome').value || null;
   cfg.vegetation = $('veg').checked;
   cfg.snow = $('snow').checked;
   cfg.momentum = Number($('mom').value);
@@ -754,19 +776,19 @@ function readUI() {
   cfg.micro = Number($('micro').value);
   cfg.hetero = Number($('het').value);
   cfg.snowLine = Number($('snowl').value);
-  cfg.biomeEdge = Number($('bedge').value);
+  cfg.biomeEdge = null;
   cfg.tilt = Number($('tilt').value);
   cfg.tiltDir = Number($('tiltd').value);
   cfg.continent = Number($('cont').value);
   cfg.plateau = Number($('plat').value);
   cfg.windTurb = Number($('wturb').value);
   cfg.windMoist = Number($('wmoist').value);
-  cfg.plateauLift = Number($('plift').value);
+  cfg.plateauLift = null;
   cfg.windMul = Number($('wmul').value);
   cfg.showWater = $('showw').checked;
 }
 
-for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wturb', 'wmoist', 'plift', 'wmul', 'tilt', 'tiltd', 'cont', 'plat', 'bgrid', 'bedge', 'snowl', 'mom', 'mann', 'micro', 'het']) {
+for (const id of ['seed', 'amp', 'freq', 'ridge', 'warp', 'oct', 'stepx', 'rain', 'cap', 'therm', 'filld', 'wturb', 'wmoist', 'wmul', 'tilt', 'tiltd', 'cont', 'plat', 'snowl', 'mom', 'mann', 'micro', 'het']) {
   $(id).addEventListener('input', () => { $(id + 'v').textContent = $(id).value; });
 }
 $('showw').addEventListener('change', () => { uShowWater.value = $('showw').checked ? 1 : 0; });
@@ -788,8 +810,8 @@ async function regenerate(overrides = {}) {
   if (overrides.snowLine !== undefined) { $('snowl').value = overrides.snowLine; $('snowlv').textContent = overrides.snowLine; }
   if (overrides.vegetation !== undefined) $('veg').checked = overrides.vegetation;
   if (overrides.showBiomes !== undefined) $('bshow').checked = overrides.showBiomes;
-  if (overrides.biomeGrid) { $('bgrid').value = overrides.biomeGrid; $('bgridv').textContent = overrides.biomeGrid; }
-  if (overrides.biomeEdge !== undefined) { $('bedge').value = overrides.biomeEdge; $('bedgev').textContent = overrides.biomeEdge; }
+  if (overrides.previewBiome) { syncBiomeSelect(); $('pbiome').value = overrides.previewBiome; }
+  $('pbrow').style.display = cfg.preset === 'biome' ? '' : 'none';
   uShowWater.value = cfg.showWater ? 1 : 0;
   log(`baking ${cfg.size}² …`);
   try {
@@ -809,7 +831,7 @@ async function regenerate(overrides = {}) {
     const lv = timings.map((t) => t.fill
       ? `  fill ${t.size}² × ${t.steps} it  ${t.ms.toFixed(0)} ms`
       : `  ${t.size}² × ${t.steps}${t.windSteps ? ` (+${t.windSteps} wind)` : ''} @ ${t.cell.toFixed(1)} m  ${t.ms.toFixed(0)} ms`).join('\n');
-    log(`${N}² ${cfg.erode ? 'eroded' : 'noise only'} — sim ${gpuMs.toFixed(0)} ms, total ${ms.toFixed(0)} ms\n${lv}${lv ? '\n' : ''}seed ${cfg.seed}  hash ${st.hash}\nheight ${st.min.toFixed(1)} … ${st.max.toFixed(1)} m (mean ${st.mean.toFixed(1)})\nwet ${(st.wetFrac * 100).toFixed(1)}%  water max ${st.waterMax.toFixed(2)} m\n${matFrac ? MATERIALS.map((m, i) => `${m.name} ${(matFrac[i] * 100).toFixed(0)}%`).join('  ') + '\n' : ''}${delta ? `carve ${delta.carve.toFixed(1)} m  fill +${delta.fill.toFixed(1)} m  mean |Δ| ${delta.meanAbs.toFixed(2)} m\n` : ''}world ${cfg.worldSize} m @ ${(cfg.worldSize / N).toFixed(2)} m/texel`);
+    log(`${N}² ${cfg.erode ? 'eroded' : 'noise only'} — sim ${gpuMs.toFixed(0)} ms, total ${ms.toFixed(0)} ms\n${lv}${lv ? '\n' : ''}seed ${cfg.seed}  hash ${st.hash}\nheight ${st.min.toFixed(1)} … ${st.max.toFixed(1)} m (mean ${st.mean.toFixed(1)})\nwet ${(st.wetFrac * 100).toFixed(1)}%  water max ${st.waterMax.toFixed(2)} m\n${matFrac ? active.materials.map((m, i) => `${m.name} ${(matFrac[i] * 100).toFixed(0)}%`).join('  ') + '\n' : ''}${delta ? `carve ${delta.carve.toFixed(1)} m  fill +${delta.fill.toFixed(1)} m  mean |Δ| ${delta.meanAbs.toFixed(2)} m\n` : ''}world ${cfg.worldSize} m @ ${(cfg.worldSize / N).toFixed(2)} m/texel`);
     st.matHash = mat ? hashFloat32(new Float32Array(mat.buffer)) : null;
     window.__tf.stats = { ...st, delta, matFrac, preset: cfg.preset, ms, gpuMs, hashMs, timings, size: N, seed: cfg.seed, erode: cfg.erode };
     window.__tf.bakeMs = ms;
@@ -838,9 +860,7 @@ const TIPS = {
  "tiltd": "Direction the land falls toward, in degrees.",
  "cont": "Continent mask strength: very-low-frequency variation between broad lowlands (35% relief) and uplands.",
  "plat": "Terrace the base into flat benches with steep risers (mesas). The mesa preset turns this on. Biome grid mode uses each biome's own plateau instead.",
- "preset": "Material + climate bundle: rock types and weights, strata thickness, rain, wind, plateau. 'biome cells' seeds mountains / mesa / forest / plains per Voronoi cell instead.",
- "bgrid": "Biome cells mode: cell density, about this many cells per map side (bgrid² in total). Voronoi cells around jittered seed points; each gets a random biome (by seed) with its own shape, rocks, rain, soil, cover and wind.",
- "bedge": "Biome cells mode: width of the height blend across cell borders, in cell sizes (a seed's weight fades as it gets this much farther than the nearest seed). 0 = hard steps. Materials are always hard per cell.",
+ "preset": "alpine / mesa: classic single-material bundles. biome cells: the open project's cell layout (Project panel, right). one biome: a single project biome over the whole map.",
  "veg": "Post-sim vegetation: grass / forest floor where there is loose soil, a gentle slope, enough moisture (rain + time-averaged river flow nearby), no standing water, and (mountains) below the treeline. Visual only; does not change the erosion.",
  "snow": "Post-sim snow on high ground: above the snowline and below ~50° slope. Overrides rock and vegetation. Visual only; does not change the erosion.",
  "snowl": "Snowline in metres for average moisture. Wetter biomes (more rain) push it down ~250 m per +1 rain multiplier, north-facing slopes another ~80 m, so wet mountains whiten lower than dry ones.",
@@ -848,10 +868,10 @@ const TIPS = {
  "micro": "Metres of small bumps (45-180 m wavelength) added to the base terrain. Real slopes are never perfectly planar; without these, water on smooth noise runs in long straight lines that snap to the grid's 8 directions. 0 = off.",
  "het": "Rock heterogeneity: spatial noise on erodibility (±this fraction), like joints and weaker beds. Channels prefer soft spots, so they wander and meander instead of running straight. 0 = uniform rock.",
  "mann": "Manning bed friction n, used when momentum > 0 (~0.03 for a natural channel, higher = rougher). Slows thin fast sheets more than deep channels. Erosion then uses the friction slope too, so water moving faster than the local slope explains digs harder.",
- "bshow": "Tint the map by biome: mountains white, mesa orange, forest green, plains yellow.",
+ "bshow": "Tint the map by biome, with each biome's map colour (Project panel).",
+ "pbiome": "'one biome' preset: the project biome that covers the whole map (every Voronoi cell gets its own massif/tableland).",
  "wturb": "Wind field turbulence. Air flows in from the map edge toward the centre; this twists that inward direction by up to ±this×180° with smooth noise. Terrain also deflects it: wind climbing a steep slope is turned along the contour, and the turn carries downwind.",
  "wmoist": "How much the wind's moisture shapes rain (sim rain, vegetation and snow). Air enters saturated at the map edge, rains out as it travels, more when pushed uphill (windward slopes get wet) and less descending (rain shadows); the interior dries out. 0 = rain ignores the wind.",
- "plift": "Biome cells mode: the cells whose seed is outside the inscribed circle become lowland grassland; every other cell is lifted by this x amplitude, so the map is a plateau with an escarpment along the ring.",
  "wmul": "Multiplier on wind lift (moving loose sand) and abrasion (wearing exposed rock).",
  "ero": "Run the erosion/wind sim. Off = raw base noise only (fast).",
  "stepx": "Multiplier on sim steps per level. More = deeper valleys and longer rivers, linearly slower.",
@@ -884,7 +904,25 @@ function applyPresetNoise(name) {
   Object.assign(cfg, n);
   $('plat').value = n.plateau; $('platv').textContent = n.plateau;
 }
-$('preset').addEventListener('change', () => applyPresetNoise($('preset').value));
+$('preset').addEventListener('change', () => { applyPresetNoise($('preset').value); $('pbrow').style.display = $('preset').value === 'biome' ? '' : 'none'; syncBiomeSelect(); });
+// The 'one biome' picker follows the project's biomes.
+function syncBiomeSelect() {
+  const sel = $('pbiome'), cur = sel.value;
+  const names = Object.keys(panel?.project.biome ?? {});
+  sel.replaceChildren(...names.map((n) => { const o = document.createElement('option'); o.value = o.textContent = n; return o; }));
+  if (names.includes(cur)) sel.value = cur;
+}
+// Project panel (right): previews switch the preset and rebake.
+$('projcss').textContent = PANEL_CSS;
+panel = new ProjectPanel($('proj'), {
+  onChange: () => syncBiomeSelect(),
+  onPreview: ({ mode, biome }) => {
+    if (busy) return;
+    if (mode === 'biome') regenerate({ preset: 'biome', previewBiome: biome, showBiomes: false });
+    else regenerate({ preset: 'biomes' });
+  },
+});
+syncBiomeSelect();
 for (const id of ['vrad', 'vw', 'pathw', 'ramp', 'cstep']) $(id).addEventListener('input', () => { $(id + 'v').textContent = $(id).value; });
 // Layer settings are global per layer: re-evaluate, no repaint needed.
 $('ramp').addEventListener('change', () => { layerCfg.rockAmp = Number($('ramp').value); updateDetail(); });
@@ -905,6 +943,7 @@ async function boot() {
   if (!device) throw new Error('three did not expose a GPUDevice');
   device.addEventListener?.('uncapturederror', (ev) => { console.error('GPU: ' + ev.error.message); });
   baker = new Baker(device);
+  await panel.init().catch((e) => console.error('project folder', e));
   const l = device.limits;
 
   window.__tf = {
@@ -920,7 +959,7 @@ async function boot() {
       tex.destroy();
       return d;
     },
-    setTile: (size, res) => { detail.tileSize = size; if (res) detail.res = res; return updateDetail(); }, palette: MATERIALS.map((m) => m.color), groundColor, bakeMs: null, error: null, regenerate,
+    setTile: (size, res) => { detail.tileSize = size; if (res) detail.res = res; return updateDetail(); }, palette: MATERIALS.map((m) => m.color), materials: MATERIALS.map((m) => m.name), groundColor, project: () => panel, bakeMs: null, error: null, regenerate,
     adapter: {
       vendor: info.vendor ?? '?', architecture: info.architecture ?? '?', description: info.description ?? '?',
       maxTextureDimension2D: l.maxTextureDimension2D,

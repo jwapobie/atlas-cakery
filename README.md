@@ -13,14 +13,15 @@ for where the last session stopped, `docs/00-architecture.md` for the design.
 shaders/        WGSL kernels + manifest.json (the source of truth for both hosts)
 tools/          build-shaders.mjs — include expansion, manifest validation, param offsets
 dist/           generated (do not edit)
-web/            three.js WebGPU demo + playwright test
+web/            three.js WebGPU demo + playwright test; project.js/projectfs.js/projectpanel.js
+                = biome/rock/vegetation authoring in a project folder (docs/authoring.md)
 addons/         Godot 4.7 addon (CP4+, not written yet)
 ```
 
 ## Live demo
 
 <https://files.jwapobie.nya.je/terraforge/> — republish with `tools/publish.sh` (copies
-`web/index.html`, `web/bake.js`, `dist/kernels.js` into the workspace `filesrv/terraforge/`).
+`web/index.html`, `web/bake.js`, the three `web/project*.js`, `dist/kernels.js` into the workspace `filesrv/terraforge/`).
 
 ## Run the demo
 
