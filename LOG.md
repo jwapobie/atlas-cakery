@@ -492,3 +492,7 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
   volume, pinch places 0, fold state persists, no horizontal overflow, no errors. All pass; web/test.js all good.
 - Not testable here: real iPad Safari / Android Chrome. Project folders need desktop Chrome/Edge (no File System
   Access directory picker on iOS/Android), so on tablets edits stay in the tab. Big bakes (2048²+) may exceed tablet GPU memory.
+
+## 2026-12-17 — Stats foldable too
+- jwap: make the bottom statistics collapsible. Stats is now a third foldable section ("Stats") in the left panel, same
+  as the others (remembered; starts folded on ≤ 600 px screens). test-touch.js checks it folds; test.js all good.

@@ -37,6 +37,9 @@ const EXE = process.env.HOME + '/Library/Caches/ms-playwright/chromium-1243/chro
       await page.screenshot({ path: `${SHOTS}/${name}-2.png` });
       // fold bake panel
       await page.tap('[data-sec=bake] > h1'); await page.waitForTimeout(200);
+      await page.tap('[data-sec=stats] > h1'); await page.waitForTimeout(200);
+      r.statsFold = await page.evaluate(() => [document.querySelector('[data-sec=stats]').classList.contains('closed'), getComputedStyle(document.getElementById('stats')).display]);
+      await page.tap('[data-sec=stats] > h1'); await page.waitForTimeout(200);
       r.bakeClosedAfterTap = await page.evaluate(() => document.querySelector('[data-sec=bake]').classList.contains('closed'));
       await page.tap('#proj > h1'); await page.waitForTimeout(200);
       await page.screenshot({ path: `${SHOTS}/${name}-3.png` });

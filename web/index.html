@@ -28,7 +28,8 @@
   }
   button { width: 100%; margin-top: 8px; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
-  #stats { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.08); color: #8b9aad; white-space: pre-wrap; }
+  #ui .sec.stats { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.08); }
+  #stats { color: #8b9aad; white-space: pre-wrap; }
   /* Collapsible panels: click a panel title to fold it. */
   #ui .sec > h1, #proj > h1 { cursor: pointer; display: flex; align-items: center; gap: 6px; }
   #ui .sec > h1::before, #proj > h1::before { content: '▾'; font-size: 10px; width: 10px; color: #6f7f94; }
@@ -120,7 +121,7 @@
   <button id="clearv">Clear volumes</button>
   <div id="dstats" style="margin-top:8px;color:#8b9aad;white-space:pre-wrap">click the terrain to place a volume</div>
   </div></section>
-  <div id="stats">booting…</div>
+  <section class="sec stats" data-sec="stats"><h1 tabindex="0" role="button" aria-expanded="true">Stats</h1><div class="body"><div id="stats">booting…</div></div></section>
 </div>
 <div id="proj"></div>
 <div id="err"></div>
@@ -963,7 +964,7 @@ const FOLD_KEY = 'atlas-cakery.folded';
 const folded = (() => {
   try { const v = JSON.parse(localStorage.getItem(FOLD_KEY)); if (v && typeof v === 'object') return v; } catch {}
   const narrow = matchMedia('(max-width: 900px)').matches, tiny = matchMedia('(max-width: 600px)').matches;
-  return { project: narrow, layers: tiny, bake: false };
+  return { project: narrow, layers: tiny, stats: tiny, bake: false };
 })();
 const saveFolds = () => { try { localStorage.setItem(FOLD_KEY, JSON.stringify(folded)); } catch {} };
 function foldable(box, h1, key) {
