@@ -146,7 +146,7 @@ at any of them.
   functions of (baked cache, influence volumes, world position), evaluated on demand at higher
   density. CP5 is written against that.
 - **D5 (was O5) — repo.** Its own git repo at `atlas-cakery/` (`main`), pushed to
-  <https://github.com/jwapobie/atlas-cakery> (public). Branch/PR rules TBD.
+  <https://github.com/jwapobie/atlas-cakery> (public). Commit and push straight to `main`, no PRs (jwap, 2026-12-17).
 
 - **D10 — vegetation as a post-sim pass first** (option 1), with a time-averaged moisture channel;
   sim-coupled vegetation later if needed (jwap, 2026-12-04).
