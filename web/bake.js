@@ -1,4 +1,4 @@
-// Terraforge bake host for WebGPU. Mirrors what the Godot host will do with RenderingDevice:
+// ATLAS Cakery bake host for WebGPU. Mirrors what the Godot host will do with RenderingDevice:
 // explicit bind group layouts built from the manifest (no 'auto' layouts), params written at
 // manifest offsets, same dispatch order. Keep this file boring and mechanical so the C# port is
 // a transliteration.

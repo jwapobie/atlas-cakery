@@ -10,7 +10,7 @@ shaders/manifest.json bindings + param layout + dispatch rules, machine-readable
         │                              dist/manifest.json      (offsets resolved)
         │
         ├── web/  three.js WebGPU demo   (raw GPUDevice for compute, three for display)
-        └── addons/terraforge/  Godot 4.7 C#
+        └── addons/atlas_cakery/  Godot 4.7 C#
                                   WGSL → SPIR-V via naga at build time,
                                   loaded with rd.ShaderCreateFromSpirV()
 ```

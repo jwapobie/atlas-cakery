@@ -1,4 +1,4 @@
-// Terraforge project model: biome, rock type and vegetation type definitions plus the biome cell
+// ATLAS Cakery project model: biome, rock type and vegetation type definitions plus the biome cell
 // layout, and the compiler that turns them into what Baker.bake takes ({ materials, biomes }).
 // No DOM, no GPU: the panel (projectpanel.js) edits these objects, projectfs.js stores them.
 //
@@ -15,7 +15,7 @@ export const KINDS = {
 	veg: { dir: 'vegetation', ext: '.veg.json', label: 'Vegetation', one: 'vegetation type' },
 };
 export const LAYOUT_FILE = 'project.json';
-export const FORMAT = 'terraforge-project';
+export const FORMAT = 'atlas-cakery-project';
 
 // Built-in materials the compiler always adds (detail layers and the snow pass look them up by name).
 const PATH = MATERIALS.find((m) => m.name === 'gravel path');

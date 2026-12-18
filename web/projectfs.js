@@ -16,11 +16,11 @@ import { KINDS, LAYOUT_FILE, cleanDef, cleanLayout, emptyProject, applyOrder, re
 
 export const folderSupported = () => typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
 const TRASH = '.trash';
-const KEY = 'terraforge.project';
+const KEY = 'atlas-cakery.project';
 
 function idb(mode, fn) {
 	return new Promise((res, rej) => {
-		const open = indexedDB.open('terraforge', 1);
+		const open = indexedDB.open('atlas-cakery', 1);
 		open.onupgradeneeded = () => open.result.createObjectStore('handles');
 		open.onerror = () => rej(open.error);
 		open.onsuccess = () => {
@@ -83,7 +83,7 @@ export class ProjectFolder {
 	}
 
 	async choose() {
-		const h = await window.showDirectoryPicker({ id: 'terraforge-project', mode: 'readwrite' });
+		const h = await window.showDirectoryPicker({ id: 'atlas-cakery-project', mode: 'readwrite' });
 		await this.attach(h);
 	}
 

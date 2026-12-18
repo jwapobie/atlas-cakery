@@ -11,7 +11,7 @@
 // only), cliff terraces, path (flatten to the painted target, material -> P.path_material).
 // Output: (height, material id, packed weights r + g*256 + b*65536 in 0..255 each, 0).
 // ---- begin common/noise.wgsl ----
-// Shared math for all Terraforge kernels.
+// Shared math for all ATLAS Cakery kernels.
 // Integer hashing + value noise. Integer-only hashing matters: sin()-based hashes differ between
 // Metal and Vulkan, and the baked stage is supposed to produce the same terrain on both.
 

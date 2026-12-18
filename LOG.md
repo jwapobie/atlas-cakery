@@ -467,3 +467,12 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
   + changes bake, one-biome preview, custom rock used by a new biome, rename updates refs/layout, delete → .trash.
   Material-id tests now look ids up by name (snow 9 → 13). All pass.
 - publish.sh copies the three new modules.
+
+## 2026-12-17 — Renamed to ATLAS Cakery; pushed to GitHub
+- jwap: rename the project "ATLAS Cakery" and upload it to https://github.com/jwapobie/atlas-cakery (public).
+- Renamed user-facing name (page title/header, README, PLAN, docs, shader/JS header comments), Godot addon path in
+  docs → `addons/atlas_cakery/`, local dir `terraforge/` → `atlas-cakery/`, publish target → `filesrv/atlas-cakery/`
+  (live at https://files.jwapobie.nya.je/atlas-cakery/; old /terraforge/ URL now redirects there).
+- Project file format tag → `atlas-cakery-project` (not checked on load, so older project.json files still open);
+  IndexedDB/picker ids renamed too, so a previously remembered folder must be re-opened once.
+- Earlier LOG entries keep the old name as history.

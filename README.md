@@ -1,4 +1,4 @@
-# Terraforge
+# ATLAS Cakery
 
 Terrain pipeline with one WGSL kernel set driving two hosts: a Three.js/WebGPU demo page and a
 Godot 4.7 addon (Vulkan `RenderingDevice`). Two stages: a baked erosion pass at 2 m/texel over an
@@ -20,8 +20,8 @@ addons/         Godot 4.7 addon (CP4+, not written yet)
 
 ## Live demo
 
-<https://files.jwapobie.nya.je/terraforge/> — republish with `tools/publish.sh` (copies
-`web/index.html`, `web/bake.js`, the three `web/project*.js`, `dist/kernels.js` into the workspace `filesrv/terraforge/`).
+<https://files.jwapobie.nya.je/atlas-cakery/> — republish with `tools/publish.sh` (copies
+`web/index.html`, `web/bake.js`, the three `web/project*.js`, `dist/kernels.js` into the workspace `filesrv/atlas-cakery/`).
 
 ## Run the demo
 

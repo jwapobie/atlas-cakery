@@ -1,4 +1,4 @@
-# PLAN — Terraforge terrain pipeline
+# PLAN — ATLAS Cakery terrain pipeline
 
 Working title. Folder/name is cheap to change; say the word and I'll rename.
 
@@ -75,7 +75,7 @@ at any of them.
 
 ### CP4 — cross-compile + Godot addon skeleton `[ ]` (on hold: jwap wants the tooling solid first)
 - WGSL → SPIR-V for Godot via `naga` (D1).
-- `addons/terraforge/`: Godot 4.7 C# addon that loads the SPIR-V, creates the same uniform sets,
+- `addons/atlas_cakery/`: Godot 4.7 C# addon that loads the SPIR-V, creates the same uniform sets,
   dispatches the same kernels, and writes the same cache file format.
 - Parity test: same seed+params on web and in Godot → heightmap diff stats (max/mean abs diff).
   Float ops are *not* bit-identical across Metal/Vulkan, so the acceptance criterion is a
@@ -145,8 +145,8 @@ at any of them.
 - **D4 — the "runtime" layers are realtime layers.** No sim after the bake. Detail layers are pure
   functions of (baked cache, influence volumes, world position), evaluated on demand at higher
   density. CP5 is written against that.
-- **D5 (was O5) — repo.** Its own git repo at `terraforge/` (`main`, local only). jwap will provide
-  the remote to push to. Branch/PR rules TBD when the remote exists.
+- **D5 (was O5) — repo.** Its own git repo at `atlas-cakery/` (`main`), pushed to
+  <https://github.com/jwapobie/atlas-cakery> (public). Branch/PR rules TBD.
 
 - **D10 — vegetation as a post-sim pass first** (option 1), with a time-averaged moisture channel;
   sim-coupled vegetation later if needed (jwap, 2026-12-04).

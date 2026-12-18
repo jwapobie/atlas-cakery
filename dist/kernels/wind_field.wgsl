@@ -16,7 +16,7 @@
 // to steady state takes ~wind_res iterations (the host runs many at the first level, then a few
 // per wind step to follow the changing terrain). Gather-only.
 // ---- begin common/noise.wgsl ----
-// Shared math for all Terraforge kernels.
+// Shared math for all ATLAS Cakery kernels.
 // Integer hashing + value noise. Integer-only hashing matters: sin()-based hashes differ between
 // Metal and Vulkan, and the baked stage is supposed to produce the same terrain on both.
 

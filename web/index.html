@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Terraforge — baked terrain</title>
+<title>ATLAS Cakery — baked terrain</title>
 <style>
   :root { color-scheme: dark; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; }
@@ -34,7 +34,7 @@
 <canvas id="c"></canvas>
 
 <div id="ui">
-  <h1>Terraforge · bake</h1>
+  <h1>ATLAS Cakery · bake</h1>
   <div class="row"><label>size</label>
     <select id="size">
       <option value="256">256² (512 m)</option>
@@ -977,17 +977,17 @@ async function boot() {
   if (q.has('erode')) $('ero').checked = q.get('erode') !== '0';
   if (q.has('preset')) $('preset').value = q.get('preset');
   if (q.has('biomes')) { $('preset').value = 'biomes'; $('bshow').checked = true; cfg.showBiomes = true; }
-  if (q.has('noboot')) { document.title = 'Terraforge · ready'; return; }
+  if (q.has('noboot')) { document.title = 'ATLAS Cakery · ready'; return; }
 
   await regenerate();
-  document.title = 'Terraforge · ready';
+  document.title = 'ATLAS Cakery · ready';
 }
 
 boot().catch((e) => {
   console.error(e);
   const el = $('err');
   el.style.display = 'grid';
-  el.textContent = 'Terraforge needs WebGPU.\n' + e.message;
+  el.textContent = 'ATLAS Cakery needs WebGPU.\n' + e.message;
   log('error: ' + e.message);
   window.__tf = { ready: false, error: String(e) };
 });

@@ -1,4 +1,4 @@
-// Terraforge headless test.
+// ATLAS Cakery headless test.
 //
 //   NODE_PATH=/tmp/castcheck/node_modules node web/test.js [--big]
 //

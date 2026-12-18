@@ -25,7 +25,7 @@
 // faces hold snow lower down.
 // Static: nothing here feeds back into the sim.
 // ---- begin common/noise.wgsl ----
-// Shared math for all Terraforge kernels.
+// Shared math for all ATLAS Cakery kernels.
 // Integer hashing + value noise. Integer-only hashing matters: sin()-based hashes differ between
 // Metal and Vulkan, and the baked stage is supposed to produce the same terrain on both.
 
