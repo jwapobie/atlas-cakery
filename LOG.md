@@ -476,3 +476,19 @@ detail tile follows it); want unlimited volumes painted into a per-layer mask so
 - Project file format tag → `atlas-cakery-project` (not checked on load, so older project.json files still open);
   IndexedDB/picker ids renamed too, so a previously remembered folder must be re-opened once.
 - Earlier LOG entries keep the old name as history.
+
+## 2026-12-17 — Collapsible panels + touch / small-tablet pass (verified)
+- jwap: panels collapse by clicking their titles; check touchscreen / small-tablet compatibility.
+- Left panel is two foldable sections ("ATLAS Cakery · bake", "Realtime layers"; Rebake + stats stay visible); the
+  Project panel folds from its title. ▾/▸ markers, keyboard Enter/Space, state kept in localStorage
+  (`atlas-cakery.folded`). First visit on ≤ 900 px wide screens starts with Project folded; ≤ 600 px also folds layers.
+- Touch: `(pointer: coarse)` CSS gives finger-sized rows/buttons/list items/number fields; selects and number inputs
+  are 16 px so iOS doesn't zoom on focus; panels scroll with overscroll contained; canvas `touch-action: none`;
+  dvh heights for mobile toolbars. ≤ 720 px wide: Project panel docks at the bottom, bake panel at the top, each ≤ half height.
+- Tooltips were hover-only: tapping a label now shows its tip in a toast for 5 s.
+- Terrain taps: touch dead zone 12 px (mouse 4 px); a gesture that ever had two fingers down never places a volume.
+- Fix (also desktop): selects in the left panel could overflow its edge.
+- New `web/test-touch.js` (emulated touch tablet landscape/portrait, phone, desktop): folds, tip, tap places 1
+  volume, pinch places 0, fold state persists, no horizontal overflow, no errors. All pass; web/test.js all good.
+- Not testable here: real iPad Safari / Android Chrome. Project folders need desktop Chrome/Edge (no File System
+  Access directory picker on iOS/Android), so on tablets edits stay in the tab. Big bakes (2048²+) may exceed tablet GPU memory.

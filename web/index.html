@@ -6,18 +6,21 @@
 <title>ATLAS Cakery — baked terrain</title>
 <style>
   :root { color-scheme: dark; }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; }
-  canvas { display: block; width: 100vw; height: 100vh; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; overscroll-behavior: none; }
+  canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; touch-action: none; }
   #ui {
     position: fixed; top: 12px; left: 12px; width: 260px; padding: 12px 14px;
     background: rgba(16,19,24,.82); border: 1px solid rgba(255,255,255,.09); border-radius: 10px;
     font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #cfd6e0;
-    backdrop-filter: blur(8px); user-select: none; max-height: calc(100vh - 48px); overflow-y: auto;
+    backdrop-filter: blur(8px); user-select: none; -webkit-user-select: none;
+    max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px); overflow-y: auto;
+    overscroll-behavior: contain; touch-action: pan-y; -webkit-tap-highlight-color: transparent;
   }
   #ui h1 { margin: 0 0 8px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #8fa0b6; font-weight: 600; }
   .row { display: flex; align-items: center; gap: 8px; margin: 5px 0; }
   .row label { flex: 0 0 88px; color: #93a2b6; }
   .row input[type=range] { flex: 1; min-width: 0; accent-color: #6aa9ff; }
+  .row select { flex: 1 1 auto; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
   .row .val { flex: 0 0 46px; text-align: right; color: #e7edf5; font-variant-numeric: tabular-nums; }
   select, button {
     font: inherit; color: #e7edf5; background: #1b2028; border: 1px solid rgba(255,255,255,.12);
@@ -26,6 +29,32 @@
   button { width: 100%; margin-top: 8px; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
   #stats { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.08); color: #8b9aad; white-space: pre-wrap; }
+  /* Collapsible panels: click a panel title to fold it. */
+  #ui .sec > h1, #proj > h1 { cursor: pointer; display: flex; align-items: center; gap: 6px; }
+  #ui .sec > h1::before, #proj > h1::before { content: '▾'; font-size: 10px; width: 10px; color: #6f7f94; }
+  #ui .sec.closed > h1::before, #proj.closed > h1::before { content: '▸'; }
+  #ui .sec > h1:hover, #proj > h1:hover { color: #c3d0e0; }
+  #ui .sec.closed > .body { display: none; }
+  #ui .sec.closed > h1 { margin-bottom: 0; }
+  #tip { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); max-width: min(520px, calc(100vw - 32px));
+    padding: 8px 12px; border-radius: 8px; background: rgba(28,33,42,.96); border: 1px solid rgba(255,255,255,.14);
+    font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: #e7edf5; display: none; z-index: 10; pointer-events: none; }
+  #tip.on { display: block; }
+  /* Touch screens: finger-sized targets. */
+  @media (pointer: coarse) {
+    #ui { width: 300px; font-size: 13px; }
+    .row { min-height: 34px; margin: 2px 0; }
+    .row label { flex-basis: 100px; }
+    .row input[type=range] { height: 30px; }
+    .row input[type=checkbox] { width: 22px; height: 22px; }
+    select, button { padding: 8px 10px; min-height: 36px; }
+    select { font-size: 16px; } /* iOS zooms the page when a smaller control takes focus */
+    #ui .sec > h1 { min-height: 32px; font-size: 13px; }
+  }
+  /* Narrow screens (phones, small tablets in portrait): the two panels stack instead of overlapping. */
+  @media (max-width: 720px) {
+    #ui { width: auto; right: 12px; max-height: calc(50dvh - 18px); }
+  }
   #err { position: fixed; inset: 0; display: none; place-items: center; color: #ff9d9d; font: 14px/1.6 ui-monospace, monospace; text-align: center; padding: 40px; }
 </style>
 <style id="projcss"></style>
@@ -34,7 +63,7 @@
 <canvas id="c"></canvas>
 
 <div id="ui">
-  <h1>ATLAS Cakery · bake</h1>
+  <section class="sec" data-sec="bake"><h1 tabindex="0" role="button" aria-expanded="true">ATLAS Cakery · bake</h1><div class="body">
   <div class="row"><label>size</label>
     <select id="size">
       <option value="256">256² (512 m)</option>
@@ -74,8 +103,9 @@
   <div class="row"><label>snow</label><input id="snow" type="checkbox" checked><span class="val"></span></div>
   <div class="row"><label>snowline m</label><input id="snowl" type="range" min="200" max="1600" step="10" value="800"><span class="val" id="snowlv">800</span></div>
   <div class="row"><label>show water</label><input id="showw" type="checkbox" checked><span class="val"></span></div>
+  </div></section>
   <button id="go">Rebake</button>
-  <h1 style="margin-top:12px">Realtime layers</h1>
+  <section class="sec" data-sec="layers"><h1 tabindex="0" role="button" aria-expanded="true" style="margin-top:12px">Realtime layers</h1><div class="body">
   <div class="row"><label>click tool</label>
     <select id="tool"><option value="none">orbit only</option><option value="rock" selected>rock noise</option><option value="cliff">cliff terraces</option><option value="path">path (2 clicks)</option></select></div>
   <div class="row"><label>radius m</label><input id="vrad" type="range" min="20" max="400" step="10" value="140"><span class="val" id="vradv">140</span></div>
@@ -89,10 +119,12 @@
   <div class="row"><label>show detail</label><input id="dshow" type="checkbox" checked><span class="val"></span></div>
   <button id="clearv">Clear volumes</button>
   <div id="dstats" style="margin-top:8px;color:#8b9aad;white-space:pre-wrap">click the terrain to place a volume</div>
+  </div></section>
   <div id="stats">booting…</div>
 </div>
 <div id="proj"></div>
 <div id="err"></div>
+<div id="tip" role="status"></div>
 
 <script type="importmap">
 {
@@ -731,10 +763,23 @@ function focusCamera(mx, mz, dist = 900) {
   controls.update();
 }
 
+// A tap/click places a volume; a drag orbits. Touch is jittery, so it gets a bigger dead zone, and any
+// gesture that ever had two fingers down (pinch / two-finger pan) never places anything.
 let downAt = null;
-canvas.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
+const touching = new Set();
+let multiTouch = false;
+canvas.addEventListener('pointerdown', (e) => {
+  touching.add(e.pointerId);
+  if (touching.size > 1) multiTouch = true;
+  if (touching.size === 1) { multiTouch = false; downAt = [e.clientX, e.clientY]; }
+});
+const lift = (e) => { touching.delete(e.pointerId); };
+canvas.addEventListener('pointercancel', (e) => { lift(e); downAt = null; });
 canvas.addEventListener('pointerup', (e) => {
-  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return; // drag = orbit
+  lift(e);
+  const slop = e.pointerType === 'mouse' ? 4 : 12;
+  const tap = downAt && !multiTouch && touching.size === 0 && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) <= slop;
+  if (!tap) return; // drag = orbit
   const tool = $('tool').value;
   if (tool === 'none') return;
   const hit = pick(e.clientX, e.clientY);
@@ -898,6 +943,38 @@ for (const [id, tip] of Object.entries(TIPS)) {
   (el.closest('.row') ?? el).title = tip;
   el.title = tip;
 }
+// Touch has no hover, so tapping a control's label (or a project field label) shows its tooltip in a toast.
+const tipEl = $('tip');
+let tipTimer = 0;
+function showTip(text) {
+  tipEl.textContent = text; tipEl.classList.add('on');
+  clearTimeout(tipTimer); tipTimer = setTimeout(() => tipEl.classList.remove('on'), 5000);
+}
+for (const panel of [$('ui'), $('proj')]) {
+  panel.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'mouse') return;
+    const lab = e.target.closest('label, .grp');
+    const tip = lab?.closest('[title]')?.title;
+    if (tip) showTip(tip);
+  });
+}
+// Panel titles fold their panel. State is remembered; small screens start with the side panels folded.
+const FOLD_KEY = 'atlas-cakery.folded';
+const folded = (() => {
+  try { const v = JSON.parse(localStorage.getItem(FOLD_KEY)); if (v && typeof v === 'object') return v; } catch {}
+  const narrow = matchMedia('(max-width: 900px)').matches, tiny = matchMedia('(max-width: 600px)').matches;
+  return { project: narrow, layers: tiny, bake: false };
+})();
+const saveFolds = () => { try { localStorage.setItem(FOLD_KEY, JSON.stringify(folded)); } catch {} };
+function foldable(box, h1, key) {
+  const apply = () => { box.classList.toggle('closed', !!folded[key]); h1.setAttribute('aria-expanded', String(!folded[key])); };
+  const toggle = () => { folded[key] = !folded[key]; saveFolds(); apply(); };
+  h1.addEventListener('click', toggle);
+  h1.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
+  apply();
+}
+for (const sec of document.querySelectorAll('#ui .sec')) foldable(sec, sec.querySelector(':scope > h1'), sec.dataset.sec);
+
 // Presets carry base-shape defaults (plateau); picking one moves the sliders, which stay editable.
 function applyPresetNoise(name) {
   const n = { plateau: 0, plateauStep: 44, plateauSharp: 0.8, ...(PRESETS[name]?.noise ?? {}) };
@@ -915,6 +992,8 @@ function syncBiomeSelect() {
 // Project panel (right): previews switch the preset and rebake.
 $('projcss').textContent = PANEL_CSS;
 panel = new ProjectPanel($('proj'), {
+  folded: () => !!folded.project,
+  onFold: (v) => { folded.project = v; saveFolds(); },
   onChange: () => syncBiomeSelect(),
   onPreview: ({ mode, biome }) => {
     if (busy) return;

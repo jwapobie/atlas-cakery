@@ -49,6 +49,23 @@ export const PANEL_CSS = `
 #proj .warn { color: #ffcf7a; white-space: pre-wrap; margin-top: 6px; }
 #proj .err { color: #ff9d9d; white-space: pre-wrap; margin-top: 6px; }
 #proj .muted { color: #7d8a9b; }
+#proj { max-height: calc(100dvh - 48px); overscroll-behavior: contain; touch-action: pan-y; -webkit-tap-highlight-color: transparent; }
+#proj.closed > h1 { margin: 0; }
+@media (pointer: coarse) {
+  #proj { width: 330px; font-size: 13px; }
+  #proj > h1 { min-height: 32px; font-size: 13px; }
+  #proj .btns button, #proj .tabs button { min-height: 36px; padding: 6px 8px; }
+  #proj .item { padding: 8px 8px; }
+  #proj .list { max-height: 240px; }
+  #proj .f { min-height: 34px; }
+  #proj .f input[type=range] { height: 30px; }
+  #proj .f input[type=number] { width: 66px; padding: 5px 6px; font-size: 16px; }
+  #proj select { font-size: 16px; }
+  #proj .f input[type=color] { width: 48px; height: 30px; }
+}
+@media (max-width: 720px) {
+  #proj { top: auto; bottom: 12px; left: 12px; width: auto; max-height: calc(50dvh - 18px); }
+}
 `;
 
 export class ProjectPanel {
@@ -263,7 +280,13 @@ export class ProjectPanel {
 	render() {
 		const r = this.root;
 		r.replaceChildren();
-		r.append(h('h1', {}, 'Project'));
+		// The title folds the panel (state kept by the page, so it survives reloads).
+		const closed = !!this.opts.folded?.();
+		const toggle = () => { this.opts.onFold?.(!closed); this.render(); };
+		r.classList.toggle('closed', closed);
+		r.append(h('h1', { tabindex: 0, role: 'button', 'aria-expanded': String(!closed), onclick: toggle,
+			onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } } }, 'Project'));
+		if (closed) { this.warnEl = null; return; }
 		r.append(this.renderFolder());
 		const tabs = h('div', { class: 'tabs' }, TABS.map(([k, label]) => h('button', { class: this.tab === k ? 'on' : '', onclick: () => { this.tab = k; this.render(); } }, label)));
 		r.append(tabs);
@@ -285,7 +308,7 @@ export class ProjectPanel {
 	renderFolder() {
 		const f = this.folder, box = h('div');
 		if (f.state === 'unsupported') {
-			box.append(h('div', { class: 'folder' }, 'Project folders need a Chromium browser (File System Access). Edits stay in this tab.'));
+			box.append(h('div', { class: 'folder' }, 'Project folders need desktop Chrome or Edge (File System Access; not on phones/tablets). Edits stay in this tab.'));
 		} else if (f.state === 'ready') {
 			box.append(h('div', { class: 'folder' }, 'folder ', h('b', {}, f.name), ' · saved as you edit'));
 			box.append(h('div', { class: 'btns' },
